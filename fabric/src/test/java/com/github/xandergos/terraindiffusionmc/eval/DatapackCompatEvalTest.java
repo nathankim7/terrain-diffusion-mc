@@ -91,6 +91,8 @@ import net.minecraft.world.level.levelgen.blending.Blender;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.world.level.levelgen.feature.Feature;
 import net.minecraft.world.level.levelgen.placement.PlacedFeature;
+import net.minecraft.world.level.levelgen.placement.PlacementContext;
+import net.minecraft.world.level.levelgen.placement.PlacementModifier;
 import net.minecraft.world.level.levelgen.presets.WorldPreset;
 import net.minecraft.world.level.levelgen.structure.Structure;
 import net.minecraft.world.level.levelgen.structure.StructureSet;
@@ -115,6 +117,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.EnumSet;
 import java.util.HashMap;
@@ -146,6 +149,20 @@ public class DatapackCompatEvalTest {
     private static final int MAX_FEATURE_CHUNK_BUILDS = 80;
     private static final int MAX_CHUNKS_PER_FEATURE = 8;
     private static final int DRAWS_PER_CHUNK = 6;
+    private static final int POWER_CHUNKS = 6;
+    private static final int POWER_DRAWS_PER_CHUNK = 32;
+    private static final List<ResourceLocation> FEATURES_TO_TEST = List.of(
+            ResourceLocation.withDefaultNamespace("trees_birch_and_oak"),
+            ResourceLocation.withDefaultNamespace("trees_plains"),
+            ResourceLocation.withDefaultNamespace("trees_taiga"),
+            ResourceLocation.withDefaultNamespace("patch_grass_forest"),
+            ResourceLocation.withDefaultNamespace("ore_iron_middle"),
+            ResourceLocation.withDefaultNamespace("ore_diamond"),
+            ResourceLocation.withDefaultNamespace("disk_sand"),
+            ResourceLocation.withDefaultNamespace("freeze_top_layer"),
+            ResourceLocation.fromNamespaceAndPath("testpack", "custom_oak_tree"),
+            ResourceLocation.fromNamespaceAndPath("testpack", "custom_boulder")
+    );
     private static boolean bootstrapped = false;
 
     @BeforeAll
@@ -473,6 +490,9 @@ public class DatapackCompatEvalTest {
         double chunkDecorationScore = chunkBuilds == 0 ? 0.0 : (double) chunksDecoratedCleanly / chunkBuilds;
         double featureScore = 0.7 * featurePlacementScore + 0.3 * chunkDecorationScore;
 
+        Map<ResourceLocation, long[]> stageReport = diagnosePlacementStages(
+                generator, biomeSource, randomState, heightAccessor, registries, overworldStem, candidates);
+
         // --- METRIC 3: Structure Compatibility ---
         Registry<Structure> structureReg = registries.registryOrThrow(Registries.STRUCTURE);
         Registry<StructureSet> structureSetReg = registries.registryOrThrow(Registries.STRUCTURE_SET);
@@ -616,6 +636,13 @@ public class DatapackCompatEvalTest {
             metrics.put("feature_draw_count_" + key, featureDraws.get(f));
         }
 
+        for (ResourceLocation f : FEATURES_TO_TEST) {
+            String key = f.toString().replace(':', '_');
+            long[] s = stageReport.get(f);
+            metrics.put("stage_placed_" + key, s[0]);
+            metrics.put("stage_draws_" + key, s[1]);
+            metrics.put("stage_chunks_" + key, s[2]);
+        }
         Path metricsOut = Path.of("build/eval-metrics.json");
         Files.createDirectories(metricsOut.getParent());
         Files.writeString(metricsOut, GSON.toJson(metrics), StandardCharsets.UTF_8);
@@ -1086,6 +1113,71 @@ public class DatapackCompatEvalTest {
     private record LoadedPacks(RegistryAccess.Frozen registries, CloseableResourceManager resourceManager) {}
 
     private record SurfaceCandidate(ChunkPos pos, Holder<Biome> biome) {}
+
+    private static Map<ResourceLocation, long[]> diagnosePlacementStages(
+            NoiseBasedChunkGenerator generator,
+            BiomeSource biomeSource,
+            RandomState randomState,
+            LevelHeightAccessor heightAccessor,
+            RegistryAccess.Frozen registries,
+            LevelStem overworldStem,
+            List<SurfaceCandidate> candidates) {
+        Registry<PlacedFeature> placedFeatureReg = registries.registryOrThrow(Registries.PLACED_FEATURE);
+        Map<ResourceLocation, long[]> report = new LinkedHashMap<>();
+        for (ResourceLocation featId : FEATURES_TO_TEST) {
+            PlacedFeature pf = placedFeatureReg.get(featId);
+            int modifierCount = pf == null ? 0 : pf.placement().size();
+            long[] stats = new long[4 + modifierCount];
+            report.put(featId, stats);
+            if (pf == null) continue;
+            int chunksUsed = 0;
+            for (SurfaceCandidate candidate : candidates) {
+                if (chunksUsed >= POWER_CHUNKS) break;
+                if (!biomeListsFeature(candidate.biome(), pf)) continue;
+                chunksUsed++;
+                ChunkPos cp = candidate.pos();
+                ProtoChunk bare = new ProtoChunk(cp, UpgradeData.EMPTY, heightAccessor,
+                        registries.registryOrThrow(Registries.BIOME), null);
+                ChunkWorldGenLevel level = new ChunkWorldGenLevel(
+                        bare, registries, overworldStem.type().value(), biomeSource, 12345L, generator.getSeaLevel());
+                StructureManager noStructures = new StructureManager(
+                        level, new WorldOptions(12345L, false, false), null);
+                populateSurfaceChunk(generator, randomState, registries, heightAccessor, noStructures, bare);
+                Heightmap.primeHeightmaps(bare, FEATURE_HEIGHTMAPS);
+                PlacementContext ctx = new PlacementContext(level, generator, Optional.of(pf));
+                BlockPos origin = cp.getWorldPosition();
+                for (int draw = 0; draw < POWER_DRAWS_PER_CHUNK; draw++) {
+                    stats[1]++;
+                    RandomSource rnd = RandomSource.create(
+                            4242L + featId.hashCode() * 13L + cp.toLong() * 3L + draw * 101L);
+                    stats[3]++;
+                    List<BlockPos> positions = List.of(origin);
+                    int stage = 0;
+                    for (PlacementModifier modifier : pf.placement()) {
+                        List<BlockPos> next = new ArrayList<>();
+                        for (BlockPos pos : positions) {
+                            modifier.getPositions(ctx, rnd, pos).forEach(next::add);
+                        }
+                        positions = next;
+                        stats[4 + stage]++;
+                        stage++;
+                    }
+                    for (BlockPos pos : positions) {
+                        try {
+                            if (pf.feature().value().place(level, generator, rnd, pos)) stats[0]++;
+                        } catch (Exception e) {
+                            System.out.println("STAGE_ERR " + featId + " err=" + e);
+                        }
+                    }
+                }
+            }
+            stats[2] = chunksUsed;
+            System.out.println("STAGES " + featId + " chunks=" + stats[2] + " draws=" + stats[1]
+                    + " origin=" + stats[3] + " afterModifiers=" + Arrays.toString(Arrays.copyOfRange(stats, 4, stats.length))
+                    + " placed=" + stats[0]);
+        }
+        return report;
+    }
 
     private static List<SurfaceCandidate> findSurfaceCandidates(
             NoiseBasedChunkGenerator generator,
