@@ -70,3 +70,10 @@ Both are classified as harness limits in `DatapackCompatEvalTest`, not productio
 - FossilFeature counts as `DECORATION_HARNESS_LIMIT` only for an NPE whose message names `WorldGenLevel.getLevel()`, with a `FossilFeature` frame in its stack. Any other NPE still counts as a decoration error.
 - The Beehive `IndexOutOfBoundsException` counts as `STAGE_HARNESS_LIMIT` only on the bare stage path, never on a decorated chunk.
 - Decoration harness-limit chunks are excluded from the decoration denominator and reported as `decoration_harness_limit_chunks`, which is 0 in the final run (`ea7cfe14`). That run logs one `STAGE_HARNESS_LIMIT`, on `trees_birch_and_oak`.
+
+## Real-ONNX biome coverage is verified only on one cold tile (@quartz / @prism / @xenon)
+`RealClimateBiomeSmokeTest` (evidence-only, not in the default `:fabric:test`; ~350 s and needs the real models) ran `getNoiseBiome` on real CoreML climate
+tiles: 256 samples, `nulls=0`, `errors=0`, so the 5-arg `HeightmapData(..., climate)` path works end to end. Coverage is one cold tile
+(`temp_mean` ≈ −16.7 °C → frozen_ocean / taiga / grove / snowy_beach / stony_shore), so the 53/53 biome coverage is still a synthetic-eval result; warm,
+temperate and arid real-ONNX tiles are untested. Several probed tiles also reported channel-0 means of −41…−75 °C, outside plausible °C ranges, so the unit/scale of
+the real climate channel should be confirmed (`resolveTemperatureAndHumidity` saturates at ±0.98, so extreme values only mean "frozen", never crash).
