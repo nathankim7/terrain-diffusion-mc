@@ -49,12 +49,18 @@ public final class LocalTerrainProvider {
         public final short[][] biomeIds;
         public final int width;
         public final int height;
+        public final float[] climate;
 
         public HeightmapData(short[][] heightmap, short[][] biomeIds, int width, int height) {
+            this(heightmap, biomeIds, width, height, null);
+        }
+
+        public HeightmapData(short[][] heightmap, short[][] biomeIds, int width, int height, float[] climate) {
             this.heightmap = heightmap;
             this.biomeIds  = biomeIds;
             this.width     = width;
             this.height    = height;
+            this.climate   = climate;
         }
     }
 
@@ -294,7 +300,7 @@ public final class LocalTerrainProvider {
         float[] climate  = out[1];
 
         short[] biomeFlat = BiomeClassifier.classify(elevFlat, climate, i1, j1, elevPadded, H, W, NATIVE_RESOLUTION);
-        return buildHeightmapData(elevFlat, biomeFlat, H, W);
+        return buildHeightmapData(elevFlat, biomeFlat, climate, H, W);
     }
 
     // =========================================================================
@@ -340,7 +346,7 @@ public final class LocalTerrainProvider {
         float[] elevOut = addElevationNoise(elevSmooth, elevPadded, i1, j1, H, W, pixelSizeM);
 
         short[] biomeFlat = BiomeClassifier.classify(elevSmooth, climate, i1, j1, elevPadded, H, W, pixelSizeM);
-        return buildHeightmapData(elevOut, biomeFlat, H, W);
+        return buildHeightmapData(elevOut, biomeFlat, climate, H, W);
     }
 
     // =========================================================================
@@ -426,7 +432,7 @@ public final class LocalTerrainProvider {
         return a;
     }
 
-    private static HeightmapData buildHeightmapData(float[] elevFlat, short[] biomeFlat, int H, int W) {
+    private static HeightmapData buildHeightmapData(float[] elevFlat, short[] biomeFlat, float[] climate, int H, int W) {
         short[][] heightmap = new short[H][W];
         short[][] biomeIds  = new short[H][W];
         for (int r = 0; r < H; r++)
@@ -435,6 +441,6 @@ public final class LocalTerrainProvider {
                 heightmap[r][c] = (short) Math.max(-32768, Math.min(32767, (int) Math.floor(e)));
                 biomeIds[r][c]  = biomeFlat[r * W + c];
             }
-        return new HeightmapData(heightmap, biomeIds, W, H);
+        return new HeightmapData(heightmap, biomeIds, W, H, climate);
     }
 }
