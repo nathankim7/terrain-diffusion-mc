@@ -30,8 +30,10 @@ import net.minecraft.server.RegistryLayer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.packs.PackLocationInfo;
 import net.minecraft.server.packs.PackResources;
+import net.minecraft.server.packs.PackSelectionConfig;
 import net.minecraft.server.packs.PackType;
 import net.minecraft.server.packs.PathPackResources;
+import net.minecraft.server.packs.repository.Pack;
 import net.minecraft.server.packs.repository.PackSource;
 import net.minecraft.server.packs.repository.ServerPacksSource;
 import net.minecraft.server.packs.resources.CloseableResourceManager;
@@ -1030,9 +1032,14 @@ public class DatapackCompatEvalTest {
         packs.add(ServerPacksSource.createVanillaPackSource());
         int i = 0;
         for (Path root : extraPackRoots) {
-            packs.add(new PathPackResources(
-                    new PackLocationInfo("extra_" + (i++), Component.literal("Extra"), PackSource.BUILT_IN, Optional.empty()),
-                    root));
+            PackLocationInfo info = new PackLocationInfo(
+                    "extra_" + (i++), Component.literal("Extra"), PackSource.BUILT_IN, Optional.empty());
+            Pack pack = Pack.readMetaAndCreate(
+                    info,
+                    new PathPackResources.PathResourcesSupplier(root),
+                    PackType.SERVER_DATA,
+                    new PackSelectionConfig(true, Pack.Position.TOP, false));
+            packs.add(pack != null ? pack.open() : new PathPackResources(info, root));
         }
 
         CloseableResourceManager resourceManager = new MultiPackResourceManager(PackType.SERVER_DATA, packs);
@@ -1053,5 +1060,230 @@ public class DatapackCompatEvalTest {
         reloadable.updateRegistryTags();
         RegistryAccess.Frozen full = withWorldgen.compositeAccess();
         return new LoadedPacks(full, resourceManager);
+    }
+
+    @Test
+    void verifySurfaceRulesOverlaysAndWwooPatterns() throws Exception {
+        LocalTerrainProvider.setTestHeightmapSupplier(DatapackCompatEvalTest::syntheticTerrainTile);
+
+        Path modResourcesRoot = locateCommonResourcesRoot();
+        Path syntheticDatapackRoot = createSyntheticTestDatapack();
+
+        // 1. Verify surface rules on non-13 vanilla biomes + custom cold biome
+        LoadedPacks loaded = loadRegistriesWithPacks(List.of(modResourcesRoot, syntheticDatapackRoot));
+        try {
+            RegistryAccess.Frozen registries = loaded.registries;
+            WorldPreset tdPreset = registries.registryOrThrow(Registries.WORLD_PRESET).get(
+                    ResourceLocation.fromNamespaceAndPath("terrain-diffusion-mc", "terrain_diffusion"));
+            assertNotNull(tdPreset);
+            LevelStem overworldStem = tdPreset.overworld().orElseThrow();
+            NoiseBasedChunkGenerator generator = (NoiseBasedChunkGenerator) overworldStem.generator();
+            BiomeSource biomeSource = generator.getBiomeSource();
+            NoiseGeneratorSettings tdNoise = registries.registryOrThrow(Registries.NOISE_SETTINGS).getOrThrow(
+                    ResourceKey.create(Registries.NOISE_SETTINGS,
+                            ResourceLocation.fromNamespaceAndPath("terrain-diffusion-mc", "terrain_diffusion")));
+            RandomState randomState = RandomState.create(tdNoise, registries.lookupOrThrow(Registries.NOISE), 12345L);
+            LevelHeightAccessor heightAccessor = LevelHeightAccessor.create(
+                    overworldStem.type().value().minY(), overworldStem.type().value().height());
+
+            Map<ResourceKey<Biome>, Predicate<BlockState>> expectedSurfaces = Map.of(
+                    Biomes.DESERT, st -> st.is(Blocks.SAND) || st.is(Blocks.SANDSTONE),
+                    Biomes.MUSHROOM_FIELDS, st -> st.is(Blocks.MYCELIUM),
+                    Biomes.MANGROVE_SWAMP, st -> st.is(Blocks.MUD),
+                    Biomes.OLD_GROWTH_PINE_TAIGA, st -> st.is(Blocks.PODZOL),
+                    Biomes.BADLANDS, st -> st.is(Blocks.RED_SAND) || st.is(Blocks.TERRACOTTA)
+                            || st.is(Blocks.ORANGE_TERRACOTTA) || st.is(Blocks.YELLOW_TERRACOTTA)
+                            || st.is(Blocks.WHITE_TERRACOTTA) || st.is(Blocks.BROWN_TERRACOTTA)
+                            || st.is(Blocks.LIGHT_GRAY_TERRACOTTA) || st.is(Blocks.RED_TERRACOTTA)
+            );
+            Map<ResourceKey<Biome>, Boolean> verifiedSurfaces = new LinkedHashMap<>();
+            for (ResourceKey<Biome> key : expectedSurfaces.keySet()) {
+                verifiedSurfaces.put(key, false);
+            }
+
+            for (int cx = -128; cx <= 128 && verifiedSurfaces.containsValue(false); cx += 4) {
+                for (int cz = -128; cz <= 128 && verifiedSurfaces.containsValue(false); cz += 4) {
+                    int bx = cx * 16 + 8;
+                    int bz = cz * 16 + 8;
+                    int surfaceY = generator.getBaseHeight(bx, bz, Heightmap.Types.OCEAN_FLOOR_WG, heightAccessor, randomState);
+                    Holder<Biome> b = biomeSource.getNoiseBiome(
+                            QuartPos.fromBlock(bx), QuartPos.fromBlock(surfaceY), QuartPos.fromBlock(bz), randomState.sampler());
+                    for (var entry : expectedSurfaces.entrySet()) {
+                        if (Boolean.TRUE.equals(verifiedSurfaces.get(entry.getKey()))) continue;
+                        if (!b.is(entry.getKey())) continue;
+
+                        ChunkPos cp = new ChunkPos(cx, cz);
+                        ProtoChunk chunk = new ProtoChunk(cp, UpgradeData.EMPTY, heightAccessor,
+                                registries.registryOrThrow(Registries.BIOME), null);
+                        ChunkWorldGenLevel wgl = new ChunkWorldGenLevel(
+                                chunk, registries, overworldStem.type().value(), biomeSource, 12345L, generator.getSeaLevel());
+                        StructureManager noStruct = new StructureManager(
+                                wgl, new WorldOptions(12345L, false, false), null);
+                        populateSurfaceChunk(generator, randomState, registries, heightAccessor, noStruct, chunk);
+
+                        int topY = chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, 8, 8);
+                        BlockState topState = chunk.getBlockState(new BlockPos(bx, topY, bz));
+                        BlockState subState = chunk.getBlockState(new BlockPos(bx, topY - 1, bz));
+                        if (entry.getValue().test(topState) || entry.getValue().test(subState)) {
+                            verifiedSurfaces.put(entry.getKey(), true);
+                        }
+                    }
+                }
+            }
+            for (var entry : verifiedSurfaces.entrySet()) {
+                assertTrue(entry.getValue(), "Expected valid surface blocks for biome " + entry.getKey().location());
+            }
+
+            // High-altitude precipitation guardrail (BiomeMixin): warm biome must rain even at Y=380
+            Biome plains = registries.registryOrThrow(Registries.BIOME).getOrThrow(Biomes.PLAINS);
+            assertEquals(Biome.Precipitation.RAIN, plains.getPrecipitationAt(new BlockPos(0, 380, 0)),
+                    "BiomeMixin must prevent high-altitude snow in warm biomes");
+        } finally {
+            loaded.resourceManager.close();
+        }
+
+        // 2. Verify WWOO-pattern 1-21-overlay pack.mcmeta + overworld.json biome & surface_rule composition
+        Path wwooPack = Files.createTempDirectory("td-wwoo-overlay-pack");
+        writeJson(wwooPack.resolve("pack.mcmeta"), """
+                {
+                  "pack": {
+                    "pack_format": 48,
+                    "description": "WWOO overlay test pack"
+                  },
+                  "overlays": {
+                    "entries": [
+                      {
+                        "formats": {"min_inclusive": 48, "max_inclusive": 48},
+                        "directory": "1-21-overlay"
+                      }
+                    ]
+                  }
+                }
+                """);
+        writeJson(wwooPack.resolve("1-21-overlay/data/wwootest/worldgen/biome/canyon_mesa.json"), """
+                {
+                  "has_precipitation": false,
+                  "temperature": 1.5,
+                  "downfall": 0.0,
+                  "effects": {
+                    "sky_color": 7907327,
+                    "fog_color": 12638463,
+                    "water_color": 4159204,
+                    "water_fog_color": 329011
+                  },
+                  "carvers": {},
+                  "features": [[], [], [], [], [], [], [], [], [], []],
+                  "spawners": {},
+                  "spawn_costs": {}
+                }
+                """);
+        writeJson(wwooPack.resolve("1-21-overlay/data/minecraft/worldgen/multi_noise_biome_source_parameter_list/overworld.json"), """
+                {
+                  "preset": "minecraft:overworld"
+                }
+                """);
+        // Add wwootest:canyon_mesa via #minecraft:is_overworld AND custom surface rule via minecraft:overworld noise_settings
+        writeJson(wwooPack.resolve("1-21-overlay/data/minecraft/tags/worldgen/biome/is_overworld.json"), """
+                {
+                  "replace": false,
+                  "values": ["wwootest:canyon_mesa"]
+                }
+                """);
+        writeJson(wwooPack.resolve("1-21-overlay/data/minecraft/worldgen/noise_settings/overworld.json"), """
+                {
+                  "sea_level": 63,
+                  "disable_mob_generation": false,
+                  "aquifers_enabled": true,
+                  "ore_veins_enabled": true,
+                  "legacy_random_source": false,
+                  "default_block": {"Name": "minecraft:stone"},
+                  "default_fluid": {"Name": "minecraft:water", "Properties": {"level": "0"}},
+                  "noise": {"min_y": -64, "height": 384, "size_horizontal": 1, "size_vertical": 2},
+                  "noise_router": {
+                    "barrier": 0, "fluid_level_floodedness": 0, "fluid_level_spread": 0, "lava": 0,
+                    "temperature": 0, "vegetation": 0, "continents": 0, "erosion": 0,
+                    "depth": 0, "ridges": 0, "initial_density_without_jaggedness": 0, "final_density": 0,
+                    "vein_toggle": 0, "vein_ridged": 0, "vein_gap": 0
+                  },
+                  "spawn_target": [],
+                  "surface_rule": {
+                    "type": "minecraft:condition",
+                    "if_true": {"type": "minecraft:above_preliminary_surface"},
+                    "then_run": {
+                      "type": "minecraft:condition",
+                      "if_true": {
+                        "type": "minecraft:stone_depth",
+                        "offset": 0,
+                        "surface_type": "floor",
+                        "add_surface_depth": false,
+                        "secondary_depth_range": 0
+                      },
+                      "then_run": {
+                        "type": "minecraft:condition",
+                        "if_true": {
+                          "type": "minecraft:biome",
+                          "biome_is": ["wwootest:canyon_mesa"]
+                        },
+                        "then_run": {
+                          "type": "minecraft:block",
+                          "result_state": {"Name": "minecraft:orange_terracotta"}
+                        }
+                      }
+                    }
+                  }
+                }
+                """);
+
+        LoadedPacks wwooLoaded = loadRegistriesWithPacks(List.of(modResourcesRoot, wwooPack));
+        try {
+            RegistryAccess.Frozen regs = wwooLoaded.registries;
+            ResourceLocation canyonId = ResourceLocation.fromNamespaceAndPath("wwootest", "canyon_mesa");
+            ResourceKey<Biome> canyonKey = ResourceKey.create(Registries.BIOME, canyonId);
+            assertNotNull(regs.registryOrThrow(Registries.BIOME).get(canyonKey),
+                    "1-21-overlay biome wwootest:canyon_mesa must load");
+
+            WorldPreset tdPreset = regs.registryOrThrow(Registries.WORLD_PRESET).get(
+                    ResourceLocation.fromNamespaceAndPath("terrain-diffusion-mc", "terrain_diffusion"));
+            LevelStem overworldStem = tdPreset.overworld().orElseThrow();
+            NoiseBasedChunkGenerator generator = (NoiseBasedChunkGenerator) overworldStem.generator();
+            BiomeSource biomeSource = generator.getBiomeSource();
+            assertTrue(biomeSource.possibleBiomes().stream().anyMatch(h -> h.is(canyonKey)),
+                    "Overlay biome must appear in possibleBiomes()");
+
+            NoiseGeneratorSettings tdNoise = regs.registryOrThrow(Registries.NOISE_SETTINGS).getOrThrow(
+                    ResourceKey.create(Registries.NOISE_SETTINGS,
+                            ResourceLocation.fromNamespaceAndPath("terrain-diffusion-mc", "terrain_diffusion")));
+            RandomState randomState = RandomState.create(tdNoise, regs.lookupOrThrow(Registries.NOISE), 12345L);
+            LevelHeightAccessor heightAccessor = LevelHeightAccessor.create(
+                    overworldStem.type().value().minY(), overworldStem.type().value().height());
+
+            var foundCanyon = biomeSource.findBiomeHorizontal(
+                    0, 80, 0, 2048, 32, h -> h.is(canyonKey), RandomSource.create(42L), true, randomState.sampler());
+            assertNotNull(foundCanyon, "Overlay custom biome wwootest:canyon_mesa must be located");
+
+            BlockPos canyonPos = foundCanyon.getFirst();
+            ChunkPos cp = new ChunkPos(canyonPos);
+            ProtoChunk chunk = new ProtoChunk(cp, UpgradeData.EMPTY, heightAccessor,
+                    regs.registryOrThrow(Registries.BIOME), null);
+            ChunkWorldGenLevel wgl = new ChunkWorldGenLevel(
+                    chunk, regs, overworldStem.type().value(), biomeSource, 12345L, generator.getSeaLevel());
+            StructureManager noStruct = new StructureManager(wgl, new WorldOptions(12345L, false, false), null);
+            populateSurfaceChunk(generator, randomState, regs, heightAccessor, noStruct, chunk);
+
+            boolean foundOrangeTerracotta = false;
+            for (int lx = 0; lx < 16 && !foundOrangeTerracotta; lx++) {
+                for (int lz = 0; lz < 16 && !foundOrangeTerracotta; lz++) {
+                    int topY = chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, lx, lz);
+                    if (chunk.getBlockState(new BlockPos(cp.getMinBlockX() + lx, topY, cp.getMinBlockZ() + lz))
+                            .is(Blocks.ORANGE_TERRACOTTA)) {
+                        foundOrangeTerracotta = true;
+                    }
+                }
+            }
+            assertTrue(foundOrangeTerracotta,
+                    "NoiseBasedChunkGeneratorMixin must compose minecraft:overworld surface_rule onto wwootest:canyon_mesa");
+        } finally {
+            wwooLoaded.resourceManager.close();
+        }
     }
 }

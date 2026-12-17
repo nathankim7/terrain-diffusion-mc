@@ -419,6 +419,9 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
             }
             return clamp(-0.32f + 0.28f * cNoise, -0.44f, -0.20f); // shallow oceans
         }
+        if (elevMeters >= 5 && elevMeters <= 180 && cNoise > 0.36f) {
+            return -1.12f; // above-water mushroom island pocket
+        }
         if (elevMeters <= 32) {
             return -0.15f; // coast (beach / snowy_beach / stony_shore)
         }
@@ -443,6 +446,9 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
         }
         if (baseBiomeId == 6 || (elevMeters < 170 && slope < 0.14f && eNoise > 0.14f)) {
             return clamp(0.68f + 0.35f * eNoise, 0.56f, 0.95f); // swamp / mangrove_swamp
+        }
+        if (elevMeters >= 150 && eNoise >= 0.08f && eNoise <= 0.22f) {
+            return 0.50f; // erosion 5 ([0.45, 0.55]) band for windswept_savanna / windswept_gravelly_hills
         }
         // Lowland/midland: span flat (0.05..0.45), windswept (0.45..0.55), hills (-0.375..0.05), eroded (0.55..0.85)
         return clamp(0.18f + 1.35f * eNoise, -0.48f, 0.85f);
