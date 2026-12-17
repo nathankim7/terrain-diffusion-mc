@@ -148,7 +148,7 @@ public class DatapackCompatEvalTest {
     private static final long FEATURE_PROBE_SEED = 20261217L;
     private static final int MAX_FEATURE_CHUNK_BUILDS = 80;
     private static final int MAX_CHUNKS_PER_FEATURE = 8;
-    private static final int DRAWS_PER_CHUNK = 6;
+    private static final int DRAWS_PER_CHUNK = 32;
     private static final long[] FEATURE_ROBUSTNESS_SEEDS = {7L, 1234567L};
     private static final int POWER_CHUNKS = 6;
     private static final int POWER_DRAWS_PER_CHUNK = 32;
