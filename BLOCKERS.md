@@ -8,14 +8,14 @@ also keeps only 64 tiles in its LRU cache. The search is therefore a bounded squ
 instead of stalling the server. A true fix needs a cheap, low-resolution climate/biome pre-pass (coarse pipeline level) that does
 not run the full-resolution model.
 
-## Scale 6 height headroom (Lane 3, confirmed by @cobalt's run cefee8f2)
-`HeightConverter.getMaxGeneratedYForScale(6)` = 10000 m / 5 m-per-block + 63 = 2063, but `terrain_diffusion_scale_6` spans y=-64..1967.
-Extending it is **not possible on 1.21.1**: vanilla `DimensionType` rejects any `min_y + height > 2032` (max build Y 2031), so
-`height: 2144` fails to decode ("Failed to parse ... terrain_diffusion_scale_6.json", registry load aborts). The largest legal
-value at min_y=-64 is height 2096 (top y=2031), still below 2063 for >~9000 m clamped pipeline output. Real terrain (<= ~8850 m -> y 1833)
-fits. Guarded in `DatapackCompatEvalTest`: every `terrain_diffusion_scale_N` must satisfy `min_y + height <= 2032`, scales 1..5 must have
-non-negative headroom, and scale 6's (negative) headroom is reported as metric `scale6_height_headroom_blocks`. To cover the clamp, lower
-`MAX_PIPELINE_METERS` for scale 6 or clamp the converted height at the dimension top in the density function (a clamp, not a formula change).
+## Scale 6 height cap (Lane 3; legal cap verified by @quartz, density clamp tested by @cobalt)
+`HeightConverter.getMaxGeneratedYForScale(6)` = 10000 m / 5 m-per-block + 63 = 2063, while 1.21.1 limits `min_y + height` to 2032
+(exclusive; highest block y=2031). A larger scale-6 `DimensionType` is **not legal**: height 2144 at min_y=-64 fails registry decoding.
+The largest legal scale-6 height at min_y=-64 is 2096. `terrain_diffusion_scale_6` and the Terrain Diffusion noise settings use that
+height; `TerrainDiffusionDensityFunction` clamps only scale 6's effective surface threshold to y=2032 while leaving `HeightConverter`
+unchanged. Outputs beyond the cap flatten at y=2031; ordinary terrain (<= ~8850 m -> y 1833) remains below it. Guarded in
+`DatapackCompatEvalTest`: all scale dimension types must satisfy `min_y + height <= 2032`, scales 1..5 have non-negative raw headroom,
+scale 6's raw headroom and effective surface top are logged, and the final legal block remains solid while the exclusive top is air.
 
 ## Surface rules are bound (Lane 2, from @cobalt) to the selected noise settings
 
