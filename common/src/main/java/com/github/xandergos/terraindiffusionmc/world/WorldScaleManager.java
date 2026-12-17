@@ -41,6 +41,11 @@ public final class WorldScaleManager {
         return currentScale;
     }
 
+    /** Test hook: sets the runtime scale without a ServerLevel / persistence. */
+    public static void setScaleForTesting(int configuredScale) {
+        currentScale = clampScale(configuredScale);
+    }
+
     /**
      * Updates world scale for the currently loaded world and persists it immediately.
      */

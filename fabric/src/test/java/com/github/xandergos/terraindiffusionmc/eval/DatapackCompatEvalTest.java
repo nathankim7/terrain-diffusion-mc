@@ -50,6 +50,8 @@ import net.minecraft.world.level.LevelHeightAccessor;
 import net.minecraft.world.level.NoiseColumn;
 import net.minecraft.world.level.StructureManager;
 import net.minecraft.world.level.WorldGenLevel;
+import com.github.xandergos.terraindiffusionmc.world.WorldScaleManager;
+import com.github.xandergos.terraindiffusionmc.world.HeightConverter;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.BiomeManager;
 import net.minecraft.world.level.biome.BiomeSource;
@@ -281,6 +283,40 @@ public class DatapackCompatEvalTest {
         assertFalse(col.getBlock(overworldStem.type().value().minY() + 1).isAir(),
                 "Expected solid block near bottom of column");
 
+        // --- Guardrail 3: world scales 1..6 (dimension types + getBaseHeight vs HeightConverter) ---
+        int scalesOk = 0;
+        Registry<DimensionType> dimTypeReg = registries.registryOrThrow(Registries.DIMENSION_TYPE);
+        int[][] scaleProbes = {{100, 100}, {-300, 450}, {1200, -50}, {-1500, -1500}};
+        try {
+            for (int scale = 1; scale <= 6; scale++) {
+                WorldScaleManager.setScaleForTesting(scale);
+                DimensionType dt = dimTypeReg.get(ResourceLocation.fromNamespaceAndPath(
+                        "terrain-diffusion-mc", "terrain_diffusion_scale_" + scale));
+                if (dt == null) {
+                    System.out.println("SCALE_CHECK scale=" + scale + " dimension_type missing");
+                    continue;
+                }
+                LevelHeightAccessor acc = LevelHeightAccessor.create(dt.minY(), dt.height());
+                boolean ok = true;
+                for (int[] pr : scaleProbes) {
+                    int bh = generator.getBaseHeight(pr[0], pr[1], Heightmap.Types.WORLD_SURFACE_WG, acc, randomState);
+                    int expected = HeightConverter.convertToMinecraftHeight(
+                            syntheticTerrainTile(pr[1], pr[0], pr[1] + 1, pr[0] + 1).heightmap[0][0], scale) + 1;
+                    expected = Math.max(expected, generator.getSeaLevel());
+                    boolean inRange = bh > dt.minY() && bh <= dt.minY() + dt.height();
+                    if (!inRange || Math.abs(bh - expected) > 1) {
+                        System.out.println("SCALE_CHECK scale=" + scale + " at " + pr[0] + "," + pr[1]
+                                + " baseHeight=" + bh + " expected=" + expected + " range=" + dt.minY() + ".." + (dt.minY() + dt.height()));
+                        ok = false;
+                    }
+                }
+                if (ok) scalesOk++;
+            }
+        } finally {
+            WorldScaleManager.setScaleForTesting(WorldScaleManager.DEFAULT_SCALE);
+        }
+        System.out.println("SCALE_CHECK scales_ok=" + scalesOk + "/6");
+
         // --- METRIC 2: Surface Rules & Placed/Configured Feature Compatibility ---
         // Test real ChunkGenerator.applyBiomeDecoration + individual PlacedFeature.placeWithBiomeCheck
         // across multiple chunks covering forest, plains, desert, taiga, and custom datapack biomes.
@@ -473,6 +509,7 @@ public class DatapackCompatEvalTest {
 
         Map<String, Object> metrics = new LinkedHashMap<>();
         metrics.put("overall_compat_score", round4(overallScore));
+        metrics.put("scales_ok", scalesOk);
         metrics.put("biome_score", round4(biomeScore));
         metrics.put("biome_vanilla_possible_cov", round4(biomeVanillaPossibleCov));
         metrics.put("biome_vanilla_gen_cov", round4(biomeVanillaGenCov));
