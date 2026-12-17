@@ -238,6 +238,11 @@ public class DatapackCompatEvalTest {
                 .filter(b -> !generatedBiomeIds.contains(b)).sorted().toList());
         System.out.println("BIOMES_NOT_POSSIBLE " + vanillaOverworldBiomes.stream()
                 .filter(b -> !possibleBiomeIds.contains(b)).sorted().toList());
+        List<ResourceLocation> missingVanilla = vanillaOverworldBiomes.stream()
+                .filter(id -> !generatedBiomeIds.contains(id))
+                .sorted()
+                .toList();
+        System.out.println("MISSING_VANILLA_BIOMES=" + missingVanilla);
         double biomeVanillaPossibleCov = (double) vanillaInPossible / vanillaOverworldBiomes.size();
         double biomeVanillaGenCov = (double) vanillaGenerated / vanillaOverworldBiomes.size();
 

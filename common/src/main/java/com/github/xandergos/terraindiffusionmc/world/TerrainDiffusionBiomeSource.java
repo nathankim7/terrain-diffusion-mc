@@ -26,6 +26,8 @@ import net.minecraft.world.level.biome.Biomes;
 import net.minecraft.world.level.biome.Climate;
 import net.minecraft.world.level.biome.MultiNoiseBiomeSourceParameterList;
 import net.minecraft.world.level.biome.MultiNoiseBiomeSourceParameterLists;
+import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
+import net.minecraft.world.level.levelgen.SurfaceRules;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -48,7 +50,8 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
     public static final MapCodec<TerrainDiffusionBiomeSource> CODEC = RecordCodecBuilder.mapCodec((instance) ->
             instance.group(
                     RegistryOps.retrieveGetter(Registries.BIOME),
-                    RegistryOps.retrieveGetter(Registries.MULTI_NOISE_BIOME_SOURCE_PARAMETER_LIST)
+                    RegistryOps.retrieveGetter(Registries.MULTI_NOISE_BIOME_SOURCE_PARAMETER_LIST),
+                    RegistryOps.retrieveGetter(Registries.NOISE_SETTINGS)
             ).apply(instance, instance.stable(TerrainDiffusionBiomeSource::new)));
 
     private static final FastNoiseLite TEMP_JITTER_NOISE = makeFnl(10101, 1f / 260f, 3);
@@ -85,23 +88,38 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
             Climate.ParameterList<Holder<Biome>> overworldParameters,
             List<Holder<Biome>> possibleBiomes,
             List<CustomBiomeEntry> extraCustomBiomes,
-            Holder<Biome> fallbackBiome
+            Holder<Biome> fallbackBiome,
+            SurfaceRules.RuleSource overworldSurfaceRule
     ) {}
 
     private final HolderGetter<Biome> biomeLookup;
     private final HolderGetter<MultiNoiseBiomeSourceParameterList> parameterListLookup;
+    private final HolderGetter<NoiseGeneratorSettings> noiseSettingsLookup;
     private volatile ResolvedState resolvedState;
 
     public TerrainDiffusionBiomeSource(HolderGetter<Biome> biomeLookup) {
-        this(biomeLookup, null);
+        this(biomeLookup, null, null);
     }
 
     public TerrainDiffusionBiomeSource(
             HolderGetter<Biome> biomeLookup,
             HolderGetter<MultiNoiseBiomeSourceParameterList> parameterListLookup
     ) {
+        this(biomeLookup, parameterListLookup, null);
+    }
+
+    public TerrainDiffusionBiomeSource(
+            HolderGetter<Biome> biomeLookup,
+            HolderGetter<MultiNoiseBiomeSourceParameterList> parameterListLookup,
+            HolderGetter<NoiseGeneratorSettings> noiseSettingsLookup
+    ) {
         this.biomeLookup = biomeLookup;
         this.parameterListLookup = parameterListLookup;
+        this.noiseSettingsLookup = noiseSettingsLookup;
+    }
+
+    public SurfaceRules.RuleSource getOverworldSurfaceRule() {
+        return ensureResolved().overworldSurfaceRule();
     }
 
     @Override
@@ -155,11 +173,19 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
                     .<Holder<Biome>>map(ref -> ref)
                     .orElseGet(() -> possibleByKey.values().stream().findFirst().orElse(null));
 
+            SurfaceRules.RuleSource overworldRule = null;
+            if (noiseSettingsLookup != null) {
+                overworldRule = noiseSettingsLookup.get(NoiseGeneratorSettings.OVERWORLD)
+                        .map(ref -> ref.value().surfaceRule())
+                        .orElse(null);
+            }
+
             state = new ResolvedState(
                     params,
                     List.copyOf(possibleByKey.values()),
                     List.copyOf(extraCustom),
-                    fallback
+                    fallback,
+                    overworldRule
             );
             this.resolvedState = state;
             return state;
@@ -254,7 +280,7 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
 
         float continentalness = computeContinentalness(elevMeters, slope, cNoise);
         float erosion = computeErosion(elevMeters, slope, baseBiomeId, eNoise);
-        float weirdness = clamp(wNoise * 1.95f, -0.95f, 0.95f);
+        float weirdness = clamp(wNoise * 2.35f, -0.95f, 0.95f);
         float depth = 0.0f;
 
         // Valley rivers on non-mountain land
@@ -378,48 +404,48 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
             }
         }
 
-        float temp = baseTemp + 0.65f * tNoise;
-        float humid = baseHumid + 0.95f * hNoise;
+        float temp = baseTemp + 0.80f * tNoise;
+        float humid = baseHumid + 1.15f * hNoise;
         return new float[]{clamp(temp, -0.98f, 0.98f), clamp(humid, -0.98f, 0.98f)};
     }
 
     private static float computeContinentalness(short elevMeters, float slope, float cNoise) {
         if (elevMeters < 0) {
-            if (elevMeters < -480 && cNoise > 0.10f) {
+            if (elevMeters < -420 && cNoise > 0.0f) {
                 return -1.12f; // mushroom_fields pocket in deep isolated ocean
             }
             if (elevMeters < -260) {
-                return clamp(-0.72f + 0.35f * cNoise, -1.03f, -0.47f); // deep oceans
+                return clamp(-0.72f + 0.42f * cNoise, -1.03f, -0.47f); // deep oceans
             }
-            return clamp(-0.32f + 0.22f * cNoise, -0.44f, -0.20f); // shallow oceans
+            return clamp(-0.32f + 0.28f * cNoise, -0.44f, -0.20f); // shallow oceans
         }
         if (elevMeters <= 32) {
             return -0.15f; // coast (beach / snowy_beach / stony_shore)
         }
         // Inland: span nearInland (-0.11..0.03), midInland (0.03..0.30), farInland (0.30..1.0)
         float elevFactor = clamp((elevMeters - 32.0f) / 1400.0f, 0.0f, 0.72f);
-        return clamp(0.05f + elevFactor + 0.75f * cNoise, -0.10f, 0.92f);
+        return clamp(0.05f + elevFactor + 0.88f * cNoise, -0.10f, 0.92f);
     }
 
     private static float computeErosion(short elevMeters, float slope, short baseBiomeId, float eNoise) {
         if (elevMeters < 0) {
-            return clamp(0.10f + 0.65f * eNoise, -0.80f, 0.80f);
+            return clamp(0.10f + 0.75f * eNoise, -0.80f, 0.80f);
         }
         if (elevMeters <= 32) {
             // Steep coast -> stony_shore (erosion < -0.2225), gentle -> beach
-            return (slope > 0.22f || eNoise < -0.12f) ? -0.52f : 0.26f;
+            return (slope > 0.22f || eNoise < -0.05f) ? -0.52f : 0.26f;
         }
         if (elevMeters > 2000 || slope > 0.68f) {
-            return clamp(-0.70f + 0.58f * eNoise, -0.98f, -0.35f); // peaks / slopes (spans E0 < -0.78 and E1)
+            return clamp(-0.72f + 0.72f * eNoise, -0.98f, -0.35f); // peaks / slopes (spans E0 < -0.78 and E1)
         }
         if (elevMeters > 650 || slope > 0.28f) {
-            return clamp(-0.22f + 0.65f * eNoise, -0.75f, 0.48f); // plateaus / hills / meadows
+            return clamp(-0.22f + 0.85f * eNoise, -0.75f, 0.56f); // plateaus / hills / meadows
         }
-        if (baseBiomeId == 6 || (elevMeters < 170 && slope < 0.14f && eNoise > 0.18f)) {
-            return clamp(0.68f + 0.30f * eNoise, 0.56f, 0.95f); // swamp / mangrove_swamp
+        if (baseBiomeId == 6 || (elevMeters < 170 && slope < 0.14f && eNoise > 0.14f)) {
+            return clamp(0.68f + 0.35f * eNoise, 0.56f, 0.95f); // swamp / mangrove_swamp
         }
         // Lowland/midland: span flat (0.05..0.45), windswept (0.45..0.55), hills (-0.375..0.05), eroded (0.55..0.85)
-        return clamp(0.18f + 1.05f * eNoise, -0.45f, 0.78f);
+        return clamp(0.18f + 1.35f * eNoise, -0.48f, 0.85f);
     }
 
     private static Holder<Biome> selectExtraCustomBiome(
