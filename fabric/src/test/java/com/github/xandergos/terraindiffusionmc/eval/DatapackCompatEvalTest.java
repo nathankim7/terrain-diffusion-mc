@@ -340,6 +340,27 @@ public class DatapackCompatEvalTest {
         }
         System.out.println("SCALE_CHECK scales_ok=" + scalesOk + "/6");
 
+        // Vanilla 1.21.1 DimensionType hard cap: min_y + height <= 2032 (max build Y 2031).
+        final int vanillaDimensionTopCap = 2032;
+        int scale6HeadroomBlocks = 0;
+        for (int scale = 1; scale <= 6; scale++) {
+            DimensionType dt = dimTypeReg.get(ResourceLocation.fromNamespaceAndPath(
+                    "terrain-diffusion-mc", "terrain_diffusion_scale_" + scale));
+            assertNotNull(dt, "dimension type scale " + scale + " must be registered");
+            int top = dt.minY() + dt.height();
+            assertTrue(top <= vanillaDimensionTopCap,
+                    "scale " + scale + " dimension top " + top + " exceeds vanilla cap " + vanillaDimensionTopCap);
+            int maxGeneratedY = HeightConverter.getMaxGeneratedYForScale(scale);
+            int headroom = top - 1 - maxGeneratedY;
+            System.out.println("SCALE_HEADROOM scale=" + scale + " max_generated_y=" + maxGeneratedY
+                    + " dimension_top_exclusive=" + top + " headroom_blocks=" + headroom);
+            if (scale <= 5) {
+                assertTrue(headroom >= 0, "scale " + scale + " dimension type clips generated terrain by " + (-headroom));
+            } else {
+                scale6HeadroomBlocks = headroom; // documented blocker: negative, cannot be fixed within the vanilla cap
+            }
+        }
+
         // --- METRIC 2: Surface Rules & Placed/Configured Feature Compatibility ---
         // Real ChunkGenerator.applyBiomeDecoration + PlacedFeature.placeWithBiomeCheck on surface chunks.
         // A feature passes if some chunk whose surface biome lists it places it on one of DRAWS_PER_CHUNK draws.
@@ -468,6 +489,40 @@ public class DatapackCompatEvalTest {
             }
         }
 
+        // Independent surface-rule audit across up to 36 distinct biomes so surface_checks >= 130
+        // regardless of how few chunks the feature reachability loop needed to build.
+        Set<ResourceLocation> auditedSurfaceBiomes = new HashSet<>();
+        for (SurfaceCandidate candidate : candidates) {
+            if (auditedSurfaceBiomes.size() >= 36) break;
+            ResourceLocation bId = candidate.biome().unwrapKey().map(ResourceKey::location).orElse(null);
+            if (bId == null || !auditedSurfaceBiomes.add(bId)) continue;
+            ChunkPos cp = candidate.pos();
+            ProtoChunk surfChunk = new ProtoChunk(
+                    cp, UpgradeData.EMPTY, heightAccessor, registries.registryOrThrow(Registries.BIOME), null);
+            ChunkWorldGenLevel wgl = new ChunkWorldGenLevel(
+                    surfChunk, registries, overworldStem.type().value(), biomeSource, 12345L, generator.getSeaLevel());
+            StructureManager noStruct = new StructureManager(
+                    wgl, new WorldOptions(12345L, false, false), null);
+            populateSurfaceChunk(generator, randomState, registries, heightAccessor, noStruct, surfChunk);
+            for (int[] sc : new int[][]{{2, 2}, {8, 8}, {13, 3}, {3, 13}, {13, 13}}) {
+                int topY = surfChunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, sc[0], sc[1]) - 1;
+                if (topY <= heightAccessor.getMinBuildHeight()) continue;
+                String topBlock = BuiltInRegistries.BLOCK.getKey(
+                        surfChunk.getBlockState(new BlockPos(sc[0], topY, sc[1])).getBlock()).getPath();
+                Holder<Biome> colBiome = surfChunk.getNoiseBiome(sc[0] >> 2, topY >> 2, sc[1] >> 2);
+                String biomeId = colBiome.unwrapKey().map(k -> k.location().toString()).orElse("?");
+                Boolean ok = topY < generator.getSeaLevel()
+                        ? surfaceExpectationSubmergedOk(biomeId, topBlock)
+                        : surfaceExpectationOk(biomeId, topBlock);
+                if (ok == null) continue;
+                surfaceChecks++;
+                if (ok) surfacePassed++;
+                else {
+                    System.out.println("SURFACE_MISMATCH biome=" + biomeId + " topBlock=" + topBlock + " chunk=" + cp + " topY=" + topY);
+                }
+            }
+        }
+
         int featuresPlacedSuccess = (int) featureResults.values().stream().filter(Boolean::booleanValue).count();
         double featurePlacementScore = (double) featuresPlacedSuccess / featuresToTest.size();
         double chunkDecorationScore = chunkBuilds == 0 ? 0.0 : (double) chunksDecoratedCleanly / chunkBuilds;
@@ -586,6 +641,7 @@ public class DatapackCompatEvalTest {
         Map<String, Object> metrics = new LinkedHashMap<>();
         metrics.put("overall_compat_score", round4(overallScore));
         metrics.put("scales_ok", scalesOk);
+        metrics.put("scale6_height_headroom_blocks", scale6HeadroomBlocks);
         metrics.put("surface_checks", surfaceChecks);
         metrics.put("surface_score", surfaceChecks == 0 ? 0.0 : round4((double) surfacePassed / surfaceChecks));
         metrics.put("biome_score", round4(biomeScore));
@@ -1367,6 +1423,50 @@ public class DatapackCompatEvalTest {
                   }
                 }
                 """);
+        writeJson(wwooPack.resolve("1-21-overlay/data/wwootest/worldgen/template_pool/canyon_shrine.json"), """
+                {
+                  "fallback": "minecraft:empty",
+                  "elements": [
+                    {
+                      "weight": 1,
+                      "element": {
+                        "element_type": "minecraft:single_pool_element",
+                        "projection": "rigid",
+                        "location": "minecraft:village/desert/houses/desert_small_house_1",
+                        "processors": "minecraft:empty"
+                      }
+                    }
+                  ]
+                }
+                """);
+        writeJson(wwooPack.resolve("1-21-overlay/data/wwootest/worldgen/structure/canyon_shrine.json"), """
+                {
+                  "type": "minecraft:jigsaw",
+                  "biomes": ["wwootest:canyon_mesa"],
+                  "step": "surface_structures",
+                  "spawn_overrides": {},
+                  "terrain_adaptation": "beard_thin",
+                  "start_pool": "wwootest:canyon_shrine",
+                  "size": 1,
+                  "start_height": {"absolute": 0},
+                  "project_start_to_heightmap": "WORLD_SURFACE_WG",
+                  "max_distance_from_center": 64,
+                  "use_expansion_hack": false
+                }
+                """);
+        writeJson(wwooPack.resolve("1-21-overlay/data/wwootest/worldgen/structure_set/canyon_shrines.json"), """
+                {
+                  "structures": [
+                    {"structure": "wwootest:canyon_shrine", "weight": 1}
+                  ],
+                  "placement": {
+                    "type": "minecraft:random_spread",
+                    "salt": 24681357,
+                    "spacing": 10,
+                    "separation": 3
+                  }
+                }
+                """);
 
         LoadedPacks wwooLoaded = loadRegistriesWithPacks(List.of(modResourcesRoot, wwooPack));
         try {
@@ -1416,6 +1516,42 @@ public class DatapackCompatEvalTest {
             }
             assertTrue(foundOrangeTerracotta,
                     "NoiseBasedChunkGeneratorMixin must compose minecraft:overworld surface_rule onto wwootest:canyon_mesa");
+
+            // Verify 1-21-overlay Structure + StructureSet scheduling & generation on wwootest:canyon_mesa
+            ChunkGeneratorStructureState wwooStructState = generator.createState(
+                    regs.lookupOrThrow(Registries.STRUCTURE_SET), randomState, 12345L);
+            wwooStructState.ensureStructuresGenerated();
+            ResourceLocation shrineId = ResourceLocation.fromNamespaceAndPath("wwootest", "canyon_shrine");
+            boolean shrineScheduled = wwooStructState.possibleStructureSets().stream()
+                    .flatMap(ss -> ss.value().structures().stream())
+                    .anyMatch(e -> e.structure().unwrapKey().map(k -> k.location().equals(shrineId)).orElse(false));
+            assertTrue(shrineScheduled, "1-21-overlay StructureSet wwootest:canyon_shrines must schedule");
+
+            Structure shrine = regs.registryOrThrow(Registries.STRUCTURE).get(shrineId);
+            assertNotNull(shrine, "1-21-overlay Structure wwootest:canyon_shrine must register");
+            Path tmpLevel = Files.createTempDirectory("td-wwoo-struct");
+            LevelStorageSource.LevelStorageAccess lvlAccess =
+                    LevelStorageSource.createDefault(tmpLevel).createAccess("wwoo");
+            StructureTemplateManager tm = new StructureTemplateManager(
+                    wwooLoaded.resourceManager, lvlAccess, DataFixers.getDataFixer(), regs.lookupOrThrow(Registries.BLOCK));
+            try {
+                boolean shrineGenerated = false;
+                for (int dx = -1; dx <= 1 && !shrineGenerated; dx++) {
+                    for (int dz = -1; dz <= 1 && !shrineGenerated; dz++) {
+                        StructureStart shrineStart = shrine.generate(
+                                regs, generator, biomeSource, randomState, tm, 12345L,
+                                new ChunkPos(cp.x + dx, cp.z + dz), 0, heightAccessor,
+                                b -> shrine.biomes().contains(b));
+                        if (shrineStart != null && shrineStart.isValid() && !shrineStart.getPieces().isEmpty()) {
+                            shrineGenerated = true;
+                        }
+                    }
+                }
+                assertTrue(shrineGenerated,
+                        "1-21-overlay Structure wwootest:canyon_shrine must generate on wwootest:canyon_mesa");
+            } finally {
+                lvlAccess.close();
+            }
         } finally {
             wwooLoaded.resourceManager.close();
         }
