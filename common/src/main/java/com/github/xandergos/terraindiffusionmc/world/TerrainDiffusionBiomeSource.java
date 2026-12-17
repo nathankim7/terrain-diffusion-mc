@@ -117,13 +117,87 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
         return defaultEntry;
     }
 
+    private static final int LOCATE_MAX_TILES = Integer.getInteger("terraindiffusion.locateMaxTiles", 256);
+    private static final int LOCATE_MIN_Y = -64;
+    private static final int LOCATE_MAX_Y = 320;
+
     @Override
     public Pair<BlockPos, Holder<Biome>> findClosestBiome3d(BlockPos origin, int radius, int horizontalBlockCheckInterval, int verticalBlockCheckInterval, Predicate<Holder<Biome>> predicate, Climate.Sampler noiseSampler, LevelReader world) {
-        return null;
+        int minY = world != null ? world.getMinBuildHeight() : LOCATE_MIN_Y;
+        int maxY = world != null ? world.getMaxBuildHeight() - 1 : LOCATE_MAX_Y;
+        int vStep = Math.max(4, verticalBlockCheckInterval);
+        int[] ys = verticalOffsets(origin.getY(), minY, maxY, vStep);
+        return locate(origin.getX(), origin.getZ(), ys, radius, horizontalBlockCheckInterval, predicate, noiseSampler);
     }
 
     @Override
     public Pair<BlockPos, Holder<Biome>> findBiomeHorizontal(int x, int y, int z, int radius, int blockCheckInterval, Predicate<Holder<Biome>> predicate, RandomSource random, boolean bl, Climate.Sampler noiseSampler) {
+        return locate(x, z, new int[]{y}, radius, blockCheckInterval, predicate, noiseSampler);
+    }
+
+    private static int[] verticalOffsets(int originY, int minY, int maxY, int step) {
+        java.util.List<Integer> out = new java.util.ArrayList<>();
+        int start = Math.max(minY, Math.min(maxY, originY));
+        out.add(start);
+        for (int d = step; start - d >= minY || start + d <= maxY; d += step) {
+            if (start - d >= minY) out.add(start - d);
+            if (start + d <= maxY) out.add(start + d);
+        }
+        return out.stream().mapToInt(Integer::intValue).toArray();
+    }
+
+    /**
+     * Bounded square-ring search over getNoiseBiome. Rings are expanded outward and the closest hit
+     * (Euclidean) inside the first ring containing a hit is returned. The number of distinct terrain
+     * tiles touched is capped so a search can never trigger unbounded model inference.
+     */
+    private Pair<BlockPos, Holder<Biome>> locate(int cx, int cz, int[] ys, int radius, int interval, Predicate<Holder<Biome>> predicate, Climate.Sampler sampler) {
+        requireBiomeIdMap();
+        int step = Math.max(4, interval);
+        int tileShift = Integer.numberOfTrailingZeros(TerrainDiffusionConfig.tileSize());
+        java.util.Set<Long> tiles = new java.util.HashSet<>();
+
+        for (int r = 0; r <= radius; r += step) {
+            long bestDist = Long.MAX_VALUE;
+            BlockPos bestPos = null;
+            Holder<Biome> bestBiome = null;
+            int points = r == 0 ? 1 : (8 * r) / step;
+            for (int k = 0; k < points; k++) {
+                int dx, dz;
+                if (r == 0) {
+                    dx = 0; dz = 0;
+                } else {
+                    int side = 2 * r / step;
+                    int s = k / side;
+                    int o = (k % side) * step - r;
+                    switch (s) {
+                        case 0 -> { dx = o; dz = -r; }
+                        case 1 -> { dx = r; dz = o; }
+                        case 2 -> { dx = -o; dz = r; }
+                        default -> { dx = -r; dz = -o; }
+                    }
+                }
+                int bx = cx + dx, bz = cz + dz;
+                long tileKey = (((long) (bx >> tileShift)) << 32) ^ ((bz >> tileShift) & 0xffffffffL);
+                if (!tiles.contains(tileKey)) {
+                    if (tiles.size() >= LOCATE_MAX_TILES) continue;
+                    tiles.add(tileKey);
+                }
+                for (int y : ys) {
+                    Holder<Biome> b = getNoiseBiome(QuartPos.fromBlock(bx), QuartPos.fromBlock(y), QuartPos.fromBlock(bz), sampler);
+                    if (b != null && predicate.test(b)) {
+                        long d = (long) dx * dx + (long) dz * dz + (long) (y - ys[0]) * (y - ys[0]);
+                        if (d < bestDist) {
+                            bestDist = d;
+                            bestPos = new BlockPos(bx, y, bz);
+                            bestBiome = b;
+                        }
+                        break;
+                    }
+                }
+            }
+            if (bestPos != null) return Pair.of(bestPos, bestBiome);
+        }
         return null;
     }
 }
