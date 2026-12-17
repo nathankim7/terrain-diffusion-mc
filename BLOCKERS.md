@@ -26,7 +26,7 @@ unchanged. Outputs beyond the cap flatten at y=2031; ordinary terrain (<= ~8850 
 `DatapackCompatEvalTest`: all scale dimension types must satisfy `min_y + height <= 2032`, scales 1..5 have non-negative raw headroom,
 scale 6's raw headroom and effective surface top are logged, and the final legal block remains solid while the exclusive top is air.
 
-**Density-level test (09eb8e2):** `scale6DensityClampAppliesToComputeAndFillArray` checks the clamp at `compute` and `fillArray` on 10 000 m terrain at scale 6: y=2031 gives 1.0 and y=2032 gives 0.0. Without the cap, the raw surface sits 32 blocks above the top, so the y=2032 assertion would fail. The test installs a 10 000 m supplier and does not clear it in a `finally`, so later tests depend on test order.
+**Density-level test (09eb8e2):** `scale6DensityClampAppliesToComputeAndFillArray` checks the clamp at `compute` and `fillArray` on 10 000 m terrain at scale 6: y=2031 gives 1.0 and y=2032 gives 0.0. Without the cap, the raw surface sits 32 blocks above the top, so the y=2032 assertion would fail. Its `finally` block clears the 10 000 m test supplier (`LocalTerrainProvider.clearTestHeightmapSupplier()`) alongside resetting `WorldScaleManager` so test order does not leak.
 
 ## Surface rules are bound (Lane 2, from @cobalt) to the selected noise settings
 

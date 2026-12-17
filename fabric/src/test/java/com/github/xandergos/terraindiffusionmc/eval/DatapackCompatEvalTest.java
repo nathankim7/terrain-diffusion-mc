@@ -8,12 +8,15 @@ import com.github.xandergos.terraindiffusionmc.world.TerrainDiffusionBiomeSource
 import com.github.xandergos.terraindiffusionmc.world.TerrainDiffusionDensityFunction;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import com.mojang.serialization.Lifecycle;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.Holder;
 import net.minecraft.core.LayeredRegistryAccess;
+import net.minecraft.core.MappedRegistry;
 import net.minecraft.core.QuartPos;
+import net.minecraft.core.RegistrationInfo;
 import net.minecraft.core.Registry;
 import net.minecraft.core.RegistryAccess;
 import net.minecraft.core.particles.ParticleOptions;
@@ -128,6 +131,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Random;
+import java.util.stream.Stream;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.Predicate;
@@ -235,6 +239,7 @@ public class DatapackCompatEvalTest {
                     "fillArray must apply the same scale-6 cap as compute");
         } finally {
             WorldScaleManager.setScaleForTesting(WorldScaleManager.DEFAULT_SCALE);
+            LocalTerrainProvider.clearTestHeightmapSupplier();
         }
     }
 
@@ -2091,6 +2096,34 @@ public class DatapackCompatEvalTest {
             } finally {
                 secondExplicitLoaded.resourceManager.close();
             }
+
+            // Verify Registries.LEVEL_STEM alone (without WORLD_PRESET, matching MinecraftServer.createLevels)
+            // receives per-instance multi_noise overrides.
+            TerrainDiffusionBiomeSource stemSource = new TerrainDiffusionBiomeSource(
+                    regs.lookupOrThrow(Registries.BIOME),
+                    regs.lookupOrThrow(Registries.MULTI_NOISE_BIOME_SOURCE_PARAMETER_LIST),
+                    regs.lookupOrThrow(Registries.NOISE_SETTINGS));
+            assertFalse(stemSource.possibleBiomes().stream().anyMatch(h -> h.is(obsKey)),
+                    "Fresh LEVEL_STEM biome source must not carry any prior explicit override");
+            Holder<NoiseGeneratorSettings> tdNoiseHolder = regs.registryOrThrow(Registries.NOISE_SETTINGS)
+                    .getHolderOrThrow(ResourceKey.create(Registries.NOISE_SETTINGS,
+                            ResourceLocation.fromNamespaceAndPath("terrain-diffusion-mc", "terrain_diffusion")));
+            MappedRegistry<LevelStem> stemRegistry = new MappedRegistry<>(Registries.LEVEL_STEM, Lifecycle.stable());
+            stemRegistry.register(LevelStem.OVERWORLD,
+                    new LevelStem(overworldStem.type(), new NoiseBasedChunkGenerator(stemSource, tdNoiseHolder)),
+                    RegistrationInfo.BUILT_IN);
+            stemRegistry.freeze();
+            RegistryAccess.Frozen stemOnlyAccess = new RegistryAccess.ImmutableRegistryAccess(
+                    Stream.concat(
+                            regs.registries().filter(e -> !e.key().equals(Registries.LEVEL_STEM)
+                                    && !e.key().equals(Registries.WORLD_PRESET)),
+                            Stream.of(new RegistryAccess.RegistryEntry<>(Registries.LEVEL_STEM, stemRegistry))))
+                    .freeze();
+            assertTrue(TerrainDiffusionBiomeSource.applyDatapackMultiNoiseOverride(
+                            obsLoaded.resourceManager, stemOnlyAccess),
+                    "applyDatapackMultiNoiseOverride must apply to Registries.LEVEL_STEM entries");
+            assertTrue(stemSource.possibleBiomes().stream().anyMatch(h -> h.is(obsKey)),
+                    "LEVEL_STEM biome source must receive wwootest:obsidian_badlands without WORLD_PRESET");
         } finally {
             obsLoaded.resourceManager.close();
         }

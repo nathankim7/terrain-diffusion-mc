@@ -220,6 +220,11 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
         return ensureResolved().possibleBiomeSet();
     }
 
+    /**
+     * Updates this biome source's explicit {@code multi_noise} parameter override.
+     * Expected to run during server startup (at the head of {@code MinecraftServer.createLevels})
+     * before worldgen worker threads begin querying {@link #getNoiseBiome}.
+     */
     public void setDatapackMultiNoiseOverride(Climate.ParameterList<Holder<Biome>> override) {
         synchronized (this) {
             this.datapackOverworldOverride = override;
