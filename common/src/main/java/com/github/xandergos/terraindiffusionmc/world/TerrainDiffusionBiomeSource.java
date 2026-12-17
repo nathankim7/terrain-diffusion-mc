@@ -36,6 +36,8 @@ import net.minecraft.world.level.biome.MultiNoiseBiomeSourceParameterList;
 import net.minecraft.world.level.biome.MultiNoiseBiomeSourceParameterLists;
 import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
 import net.minecraft.world.level.levelgen.SurfaceRules;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
@@ -50,6 +52,7 @@ import java.util.function.Predicate;
 import java.util.stream.Stream;
 
 public class TerrainDiffusionBiomeSource extends BiomeSource {
+    private static final Logger LOG = LoggerFactory.getLogger(TerrainDiffusionBiomeSource.class);
     private static final ResourceKey<Biome> FOREST_SPARSE = ResourceKey.create(
             Registries.BIOME, ResourceLocation.fromNamespaceAndPath("terrain-diffusion-mc", "forest_sparse"));
     private static final ResourceKey<Biome> TAIGA_SPARSE = ResourceKey.create(
@@ -261,16 +264,34 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
             JsonObject gen = stemObj.getAsJsonObject("generator");
             if (!gen.has("biome_source") || !gen.get("biome_source").isJsonObject()) return null;
             JsonObject bs = gen.getAsJsonObject("biome_source");
-            if (!bs.has("type") || !bs.has("biomes") || !bs.get("biomes").isJsonArray()) return null;
+            if (!bs.has("type") || !bs.has("biomes") || !bs.get("biomes").isJsonArray()) {
+                if (!isWorldPreset) {
+                    LOG.warn("Ignoring {} biome_source (type={}, hasBiomesArray={}); only explicit multi_noise 'biomes' lists override Terrain Diffusion climate boxes",
+                            resourceId, bs.has("type") ? bs.get("type").getAsString() : "missing", bs.has("biomes") && bs.get("biomes").isJsonArray());
+                }
+                return null;
+            }
             String bsType = bs.get("type").getAsString();
-            if (!"minecraft:multi_noise".equals(bsType) && !"multi_noise".equals(bsType)) return null;
+            if (!"minecraft:multi_noise".equals(bsType) && !"multi_noise".equals(bsType)) {
+                if (!isWorldPreset) {
+                    LOG.warn("Ignoring {} non-multi_noise biome_source type={}", resourceId, bsType);
+                }
+                return null;
+            }
 
-            return MultiNoiseBiomeSource.DIRECT_CODEC.codec()
+            Climate.ParameterList<Holder<Biome>> parsed = MultiNoiseBiomeSource.DIRECT_CODEC.codec()
                     .parse(RegistryOps.create(JsonOps.INSTANCE, registries), bs)
                     .result()
                     .filter(list -> !list.values().isEmpty())
                     .orElse(null);
+            if (parsed != null) {
+                LOG.info("Applied {} explicit multi_noise climate parameter entries from {}", parsed.values().size(), resourceId);
+            } else {
+                LOG.warn("Failed to decode explicit multi_noise 'biomes' parameter list from {}", resourceId);
+            }
+            return parsed;
         } catch (Exception e) {
+            LOG.warn("Failed reading {} for datapack multi_noise climate overrides: {}", resourceId, e.getMessage());
             return null;
         }
     }
