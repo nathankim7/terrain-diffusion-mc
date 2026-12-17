@@ -361,6 +361,32 @@ public class DatapackCompatEvalTest {
             }
         }
 
+        DimensionType scale6Type = dimTypeReg.get(ResourceLocation.fromNamespaceAndPath(
+                "terrain-diffusion-mc", "terrain_diffusion_scale_6"));
+        assertNotNull(scale6Type, "Scale 6 dimension type must be registered");
+        int scale6TopExclusive = scale6Type.minY() + scale6Type.height();
+        short maxPipelineMeters = 10_000;
+        int rawScale6MaxY = HeightConverter.getMaxGeneratedYForScale(6);
+        int effectiveScale6SurfaceY = TerrainDiffusionDensityFunction.surfaceYForScale(maxPipelineMeters, 6);
+        assertTrue(rawScale6MaxY > scale6TopExclusive - 1,
+                "Test must exercise the scale-6 legal height cap");
+        assertEquals(scale6TopExclusive, effectiveScale6SurfaceY,
+                "Scale 6 must clamp only its effective surface threshold to the legal exclusive top");
+        assertTrue(TerrainDiffusionDensityFunction.densityForScale(
+                        maxPipelineMeters, scale6TopExclusive - 1, 6) > 0.0,
+                "The last legal block should remain solid at the maximum pipeline height");
+        assertEquals(0.0, TerrainDiffusionDensityFunction.densityForScale(
+                        maxPipelineMeters, scale6TopExclusive, 6),
+                "Density must not extend above the legal scale-6 top");
+        for (int scale = 1; scale < 6; scale++) {
+            assertEquals(HeightConverter.getMaxGeneratedYForScale(scale),
+                    TerrainDiffusionDensityFunction.surfaceYForScale(maxPipelineMeters, scale),
+                    "Scale " + scale + " conversion must remain unclamped");
+        }
+        System.out.println("SCALE6_CLAMP raw_max_y=" + rawScale6MaxY
+                + " effective_surface_top=" + effectiveScale6SurfaceY
+                + " dimension_top_exclusive=" + scale6TopExclusive);
+
         // --- METRIC 2: Surface Rules & Placed/Configured Feature Compatibility ---
         // Real ChunkGenerator.applyBiomeDecoration + PlacedFeature.placeWithBiomeCheck on surface chunks.
         // A feature passes if some chunk whose surface biome lists it places it on one of DRAWS_PER_CHUNK draws.
@@ -642,6 +668,7 @@ public class DatapackCompatEvalTest {
         metrics.put("overall_compat_score", round4(overallScore));
         metrics.put("scales_ok", scalesOk);
         metrics.put("scale6_height_headroom_blocks", scale6HeadroomBlocks);
+        metrics.put("scale6_effective_surface_top", effectiveScale6SurfaceY);
         metrics.put("surface_checks", surfaceChecks);
         metrics.put("surface_score", surfaceChecks == 0 ? 0.0 : round4((double) surfacePassed / surfaceChecks));
         metrics.put("biome_score", round4(biomeScore));

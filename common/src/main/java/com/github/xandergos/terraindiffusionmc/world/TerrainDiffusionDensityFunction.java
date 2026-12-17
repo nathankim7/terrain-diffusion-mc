@@ -10,6 +10,8 @@ import net.minecraft.world.level.levelgen.DensityFunction;
 
 public class TerrainDiffusionDensityFunction implements DensityFunction {
 
+    private static final int SCALE_6_SURFACE_TOP_EXCLUSIVE = 2032;
+
     public static final MapCodec<TerrainDiffusionDensityFunction> CODEC =
             MapCodec.unit(TerrainDiffusionDensityFunction::new);
 
@@ -44,11 +46,24 @@ public class TerrainDiffusionDensityFunction implements DensityFunction {
         int localX = Math.max(0, Math.min(data.width - 1, x - blockStartX));
         int localZ = Math.max(0, Math.min(data.height - 1, z - blockStartZ));
 
-        int targetHeight = HeightConverter.convertToMinecraftHeight(
-                data.heightmap[localZ][localX]
-        );
+        return densityForScale(data.heightmap[localZ][localX], y, WorldScaleManager.getCurrentScale());
+    }
 
-        return targetHeight - y;
+    /**
+     * Converts a pipeline height into the surface threshold used by terrain density.
+     * Minecraft 1.21.1 cannot build above y=2031, so only scale 6 saturates at
+     * that legal exclusive top; HeightConverter itself retains the raw model range.
+     */
+    public static int surfaceYForScale(short meters, int configuredScale) {
+        int scale = WorldScaleManager.clampScale(configuredScale);
+        int targetHeight = HeightConverter.convertToMinecraftHeight(meters, scale);
+        return scale == WorldScaleManager.MAX_SCALE
+                ? Math.min(targetHeight, SCALE_6_SURFACE_TOP_EXCLUSIVE)
+                : targetHeight;
+    }
+
+    public static double densityForScale(short meters, int blockY, int configuredScale) {
+        return surfaceYForScale(meters, configuredScale) - blockY;
     }
 
     private static final class FillContext {
@@ -104,9 +119,8 @@ public class TerrainDiffusionDensityFunction implements DensityFunction {
             int localX = Math.max(0, Math.min(data.width  - 1, x - ctx.blockStartX));
             int localZ = Math.max(0, Math.min(data.height - 1, z - ctx.blockStartZ));
 
-            int targetHeight = HeightConverter
-                .convertToMinecraftHeight(data.heightmap[localZ][localX]);
-            densities[i] = targetHeight - y;
+            densities[i] = densityForScale(
+                    data.heightmap[localZ][localX], y, WorldScaleManager.getCurrentScale());
         }
     }
 
