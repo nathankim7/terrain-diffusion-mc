@@ -2010,7 +2010,8 @@ public class DatapackCompatEvalTest {
             assertTrue(foundBlackTerracotta,
                     "dimension/overworld.json custom biome must receive composed black_terracotta surface");
 
-            // A later world without explicit climate boxes must clear the prior pack's static override.
+            // A later live world without explicit climate boxes must neither inherit the prior pack's
+            // override nor disturb the first live world's per-instance override.
             LoadedPacks cleanLoaded = loadRegistriesWithPacks(List.of(modResourcesRoot));
             try {
                 assertFalse(TerrainDiffusionBiomeSource.applyDatapackMultiNoiseOverride(
@@ -2022,11 +2023,21 @@ public class DatapackCompatEvalTest {
                 assertFalse(cleanBiomeSource.possibleBiomes().stream()
                                 .anyMatch(h -> h.unwrapKey().map(k -> k.location().equals(obsKey.location())).orElse(false)),
                         "The previous world's explicit biome must not leak into a clean world's possibleBiomes()");
+
+                Holder<Biome> firstWorldBiomeAfterCleanApply = biomeSource.getNoiseBiome(
+                        QuartPos.fromBlock(foundObs.getFirst().getX()),
+                        QuartPos.fromBlock(foundObs.getFirst().getY()),
+                        QuartPos.fromBlock(foundObs.getFirst().getZ()),
+                        randomState.sampler());
+                boolean firstWorldLostExplicitBiome = !firstWorldBiomeAfterCleanApply.is(obsKey);
+                System.out.println("MULTI_WORLD_OVERRIDE_CROSS_TALK first_world_lost_explicit_biome="
+                        + firstWorldLostExplicitBiome);
+                assertFalse(firstWorldLostExplicitBiome,
+                        "Applying a clean pack to a second live world must not strip the first world's explicit multi_noise override");
             } finally {
                 cleanLoaded.resourceManager.close();
             }
         } finally {
-            TerrainDiffusionBiomeSource.clearDatapackMultiNoiseOverride();
             obsLoaded.resourceManager.close();
         }
     }
