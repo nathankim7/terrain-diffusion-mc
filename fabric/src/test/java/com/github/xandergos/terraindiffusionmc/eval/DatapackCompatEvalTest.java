@@ -113,6 +113,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -132,6 +133,10 @@ import static org.junit.jupiter.api.Assertions.*;
 public class DatapackCompatEvalTest {
 
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
+    /** Primed by ChunkStatusTasks.generateFeatures before applyBiomeDecoration; OCEAN_FLOOR-based placements read them. */
+    private static final EnumSet<Heightmap.Types> FEATURE_HEIGHTMAPS = EnumSet.of(
+            Heightmap.Types.MOTION_BLOCKING, Heightmap.Types.MOTION_BLOCKING_NO_LEAVES,
+            Heightmap.Types.OCEAN_FLOOR, Heightmap.Types.WORLD_SURFACE);
     private static boolean bootstrapped = false;
 
     @BeforeAll
@@ -357,6 +362,12 @@ public class DatapackCompatEvalTest {
 
             // Count surface non-air/non-stone blocks before decoration
             int beforeBlocks = countNonBaseBlocks(testChunk);
+            Heightmap.primeHeightmaps(testChunk, FEATURE_HEIGHTMAPS);
+            System.out.println("FEATURE_HEIGHTS chunk=" + cp
+                    + " OCEAN_FLOOR=" + testChunk.getHeight(Heightmap.Types.OCEAN_FLOOR, 8, 8)
+                    + " WORLD_SURFACE=" + testChunk.getHeight(Heightmap.Types.WORLD_SURFACE, 8, 8)
+                    + " WORLD_SURFACE_WG=" + testChunk.getHeight(Heightmap.Types.WORLD_SURFACE_WG, 8, 8)
+                    + " MOTION_BLOCKING=" + testChunk.getHeight(Heightmap.Types.MOTION_BLOCKING, 8, 8));
             try {
                 generator.applyBiomeDecoration(worldGenLevel, testChunk, noStructures);
                 chunksDecoratedCleanly++;
@@ -383,6 +394,9 @@ public class DatapackCompatEvalTest {
                 try {
                     boolean placed = pf.placeWithBiomeCheck(
                             worldGenLevel, generator, RandomSource.create(12345L + featId.hashCode()), origin);
+                    System.out.println("FEATURE_DIAG " + featId + " chunk=" + cp
+                            + " biome=" + centerBiome.unwrapKey().map(k -> k.location().toString()).orElse("?")
+                            + " placed=" + placed);
                     if (placed) {
                         featureResults.put(featId, true);
                     }
