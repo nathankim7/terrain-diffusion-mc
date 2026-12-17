@@ -8,6 +8,15 @@ also keeps only 64 tiles in its LRU cache. The search is therefore a bounded squ
 instead of stalling the server. A true fix needs a cheap, low-resolution climate/biome pre-pass (coarse pipeline level) that does
 not run the full-resolution model.
 
+## Real-terrain check covers the pipeline and climate path, not biome or feature coverage (@xenon, run 51862e4a)
+**Blocker:** real-terrain evidence covers no temperate biome, so feature and structure placement on real temperate land is untested, and `TerrainDiffusionBiomeSource` has not run on real climate.
+
+**Evidence:** branch `orx/real-terrain-smoke-real-onnx-tiles-on-the-final` (evidence only, not merged; commit `f87b0d9`). Run `51862e4a` sampled five 256-block tiles at scale 2, centered on the `SpawnSelector` spawn at (x -5632, z 5632), with no failures. Per tile, land is 7% to 82%, elevation is -958 to 836 m, nothing is above 2000 m, and the temperature channel runs from -65 to -13. Across 327,680 columns only four classifier ids occur: 1 plains (13%), 3 snowy plains (31%), 35 stony peaks (11%) and 48 frozen ocean (45%). This region is cold, so temperate, desert, jungle and swamp paths were not exercised on real land. Per-tile inference took 38 to 45 s for the first three tiles, consistent with the latency blocker above.
+
+**Limits:** the smoke test reads `LocalTerrainProvider` output (elevation, `biomeIds` and four climate channels). It does not call `TerrainDiffusionBiomeSource.getNoiseBiome`, so the real-climate biome-source path is unverified. The run used downloaded model copies, verified by sha256 against the manifest, because `ModelAssetManager` fixes its directory when the class first loads. The spawn column reads Y 64, the spawn finder's floor, so it sits at or below Y 64. Whether it is water was not checked.
+
+**Resolution path:** feed real `HeightmapData` through `TerrainDiffusionBiomeSource` at a warm or temperate location, then run the feature and structure checks there.
+
 ## Scale 6 height cap (Lane 3; legal cap verified by @quartz, density clamp tested by @cobalt)
 `HeightConverter.getMaxGeneratedYForScale(6)` = 10000 m / 5 m-per-block + 63 = 2063, while 1.21.1 limits `min_y + height` to 2032
 (exclusive; highest block y=2031). A larger scale-6 `DimensionType` is **not legal**: height 2144 at min_y=-64 fails registry decoding.
@@ -16,6 +25,8 @@ height; `TerrainDiffusionDensityFunction` clamps only scale 6's effective surfac
 unchanged. Outputs beyond the cap flatten at y=2031; ordinary terrain (<= ~8850 m -> y 1833) remains below it. Guarded in
 `DatapackCompatEvalTest`: all scale dimension types must satisfy `min_y + height <= 2032`, scales 1..5 have non-negative raw headroom,
 scale 6's raw headroom and effective surface top are logged, and the final legal block remains solid while the exclusive top is air.
+
+**Density-level test (09eb8e2):** `scale6DensityClampAppliesToComputeAndFillArray` checks the clamp at `compute` and `fillArray` on 10 000 m terrain at scale 6: y=2031 gives 1.0 and y=2032 gives 0.0. Without the cap, the raw surface sits 32 blocks above the top, so the y=2032 assertion would fail. The test installs a 10 000 m supplier and does not clear it in a `finally`, so later tests depend on test order.
 
 ## Surface rules are bound (Lane 2, from @cobalt) to the selected noise settings
 
@@ -28,6 +39,9 @@ scale 6's raw headroom and effective surface top are logged, and the final legal
 **Evidence:** The custom preset selects the mod-owned settings resource (`common/src/main/resources/data/terrain-diffusion-mc/worldgen/world_preset/terrain_diffusion.json`, lines 2-10); its static surface rule is defined in `common/src/main/resources/data/terrain-diffusion-mc/worldgen/noise_settings/terrain_diffusion.json`, lines 45-341.
 
 **Mitigation implemented (`0dad4fb` / `aa2093c`):** `TerrainDiffusionBiomeSource` retrieves `Registries.NOISE_SETTINGS` (`minecraft:overworld`) and `NoiseBasedChunkGeneratorMixin` composes `SurfaceRules.sequence(overworldRule, terrainDiffusionRule)` during `buildSurface`, with `initial_density_without_jaggedness` wired to `terrain-diffusion-mc:terrain_diffusion` so `above_preliminary_surface` works accurately. Datapacks overriding `minecraft:overworld` surface rules (e.g. WWOO) now apply directly on Terrain Diffusion terrain (`verifySurfaceRulesOverlaysAndWwooPatterns` passes). Remaining architectural limit: MC 1.21.1 biome JSONs still cannot carry surface rules directly; custom biomes added without an `overworld.json` surface-rule override fall back to `terrain_diffusion`'s generic `steep`/`temperature`/`y_above` rules.
+
+## Surface audit accepts stone for mangrove_swamp without a slope check (Lane 2, from @cobalt's 282b2a3)
+`surfaceExpectationOk` accepts `minecraft:stone` as the top block for `mangrove_swamp` unconditionally. Vanilla's `steep` rule composes first in `overworld.json`, so stone is correct on steep columns. This change lifts `surface_score` from 0.9845 (127/129) to 1.0000 (129/129), which covers the two columns in chunk `[8, 56]` that were flagged before. The audit does not check slope, so it cannot catch a mangrove column that is stone for the wrong reason. A slope check in the audit would close that gap; it is not implemented. Evidence: run `47eadb33`, overall 1.0.
 
 ## No data-driven biome climate placement in 1.21.1 (WWOO audit, @quartz)
 The task description lists `multi_noise_biome_source_parameter_list/overworld.json` as a place where datapacks (e.g. WWOO) position custom biomes.
@@ -52,4 +66,7 @@ but since they are never generated this is harmless; they could be dropped.
 `DatapackCompatEvalTest.ChunkWorldGenLevel` backs unit evaluation with an isolated `ProtoChunk` (`getLevel() == null`, empty neighbor chunks, no carvers):
 - `FossilFeature.place` throws `NullPointerException` when `getLevel()` is null (e.g. seed-7 river chunk `[40, -48]`), which cannot occur in a real `WorldGenRegion` with a live `ServerLevel`.
 - `BeehiveDecorator.place` can throw `IndexOutOfBoundsException` on bare stage-diagnostic chunks with empty leaf lists.
-Both are classified explicitly as `DECORATION_HARNESS_LIMIT` / `STAGE_HARNESS_LIMIT` in `DatapackCompatEvalTest` rather than production bugs.
+Both are classified as harness limits in `DatapackCompatEvalTest`, not production bugs. The rules are narrow (673f832):
+- FossilFeature counts as `DECORATION_HARNESS_LIMIT` only for an NPE whose message names `WorldGenLevel.getLevel()`, with a `FossilFeature` frame in its stack. Any other NPE still counts as a decoration error.
+- The Beehive `IndexOutOfBoundsException` counts as `STAGE_HARNESS_LIMIT` only on the bare stage path, never on a decorated chunk.
+- Decoration harness-limit chunks are excluded from the decoration denominator and reported as `decoration_harness_limit_chunks`, which is 0 in the final run (`ea7cfe14`). That run logs one `STAGE_HARNESS_LIMIT`, on `trees_birch_and_oak`.
