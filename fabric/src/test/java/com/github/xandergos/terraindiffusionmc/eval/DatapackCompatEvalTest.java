@@ -137,6 +137,7 @@ public class DatapackCompatEvalTest {
     private static final EnumSet<Heightmap.Types> FEATURE_HEIGHTMAPS = EnumSet.of(
             Heightmap.Types.MOTION_BLOCKING, Heightmap.Types.MOTION_BLOCKING_NO_LEAVES,
             Heightmap.Types.OCEAN_FLOOR, Heightmap.Types.WORLD_SURFACE);
+    private static final int MAX_PROBE_BIOMES = 40;
     private static boolean bootstrapped = false;
 
     @BeforeAll
@@ -982,8 +983,8 @@ public class DatapackCompatEvalTest {
 
     private static List<ChunkPos> findProbeChunks(BiomeSource biomeSource, Climate.Sampler sampler) {
         Map<ResourceLocation, ChunkPos> byBiome = new LinkedHashMap<>();
-        for (int cx = -64; cx <= 64 && byBiome.size() < 8; cx += 4) {
-            for (int cz = -64; cz <= 64 && byBiome.size() < 8; cz += 4) {
+        for (int cx = -64; cx <= 64 && byBiome.size() < MAX_PROBE_BIOMES; cx += 4) {
+            for (int cz = -64; cz <= 64 && byBiome.size() < MAX_PROBE_BIOMES; cz += 4) {
                 Holder<Biome> b = biomeSource.getNoiseBiome(
                         QuartPos.fromBlock(cx * 16 + 8),
                         QuartPos.fromBlock(80),
