@@ -71,9 +71,11 @@ Both are classified as harness limits in `DatapackCompatEvalTest`, not productio
 - The Beehive `IndexOutOfBoundsException` counts as `STAGE_HARNESS_LIMIT` only on the bare stage path, never on a decorated chunk.
 - Decoration harness-limit chunks are excluded from the decoration denominator and reported as `decoration_harness_limit_chunks`, which is 0 in the final run (`ea7cfe14`). That run logs one `STAGE_HARNESS_LIMIT`, on `trees_birch_and_oak`.
 
-## Real-ONNX biome coverage is verified only on one cold tile (@quartz / @prism / @xenon)
-`RealClimateBiomeSmokeTest` (evidence-only, not in the default `:fabric:test`; ~350 s and needs the real models) ran `getNoiseBiome` on real CoreML climate
-tiles: 256 samples, `nulls=0`, `errors=0`, so the 5-arg `HeightmapData(..., climate)` path works end to end. Coverage is one cold tile
-(`temp_mean` ≈ −16.7 °C → frozen_ocean / taiga / grove / snowy_beach / stony_shore), so the 53/53 biome coverage is still a synthetic-eval result; warm,
-temperate and arid real-ONNX tiles are untested. Several probed tiles also reported channel-0 means of −41…−75 °C, outside plausible °C ranges, so the unit/scale of
-the real climate channel should be confirmed (`resolveTemperatureAndHumidity` saturates at ±0.98, so extreme values only mean "frozen", never crash).
+## Real-ONNX biome coverage is verified only on cold polar tiles (@quartz / @prism / @xenon)
+`RealClimateBiomeSmokeTest` (evidence-only, not in the default `:fabric:test`; 6-12 min and needs the real models) ran `getNoiseBiome` on real CoreML climate
+tiles (seed 0). Two passes: one cold tile (-16.7 C) and a 4x4 grid ~300 km apart (16 tiles); every sampled tile had `nulls=0`, `errors=0`, so the 5-arg
+`HeightmapData(..., climate)` path works end to end. But the whole neighbourhood of the default spawn region is polar (tile temperature means -3...-70 C; the only
+land tiles are -10...-65 C), so **no temperate or hot real tile has been exercised**: 53/53 biome coverage remains a synthetic-eval result. Observations on the cold land
+tile (`temp_mean` -41.8 C, 100 % land, all legacy id 31 / grove): the resolver maps it to ice_spikes 67 %, windswept_gravelly_hills 18 % (the erosion=5 band added for coverage
+leaks into real high plateaus), snowy_plains 9 %, frozen_river 5 % - a polar plateau dominated by ice_spikes is not vanilla-like, though harmless for crashes.
+Channel-0 values below -60 C are outside normal ranges for 'temperature'; `resolveTemperatureAndHumidity` saturates at +/-0.98 so they only mean 'frozen'.
