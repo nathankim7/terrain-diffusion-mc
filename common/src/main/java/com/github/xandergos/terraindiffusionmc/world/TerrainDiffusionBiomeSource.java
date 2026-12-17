@@ -60,7 +60,7 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
     private static final FastNoiseLite EROSION_NOISE = makeFnl(40404, 1f / 240f, 3);
     private static final FastNoiseLite WEIRDNESS_NOISE = makeFnl(50505, 1f / 300f, 3);
     private static final FastNoiseLite CAVE_NOISE = makeFnl(60606, 1f / 180f, 2);
-    private static final FastNoiseLite CUSTOM_REGION_NOISE = makeFnl(70707, 1f / 260f, 3);
+    private static final FastNoiseLite CUSTOM_REGION_NOISE = makeFnl(70707, 1f / 320f, 3);
     private static final FastNoiseLite CUSTOM_PICK_NOISE = makeFnl(80808, 1f / 190f, 2);
 
     private static FastNoiseLite makeFnl(int seed, float freq, int octaves) {
@@ -353,8 +353,8 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
             float tempC = data.climate[idx];
             float precip = Math.max(0.0f, data.climate[2 * plane + idx]);
             // Map tempC (-10..30) -> [-0.95..0.95] and precip (50..2200) -> [-0.85..0.85]
-            float mappedTemp = ((tempC - 10.0f) / 18.0f) + 0.35f * tNoise;
-            float mappedHumid = ((precip - 950.0f) / 900.0f) + 0.55f * hNoise;
+            float mappedTemp = ((tempC - 10.0f) / 18.0f) + 0.50f * tNoise;
+            float mappedHumid = ((precip - 950.0f) / 900.0f) + 0.75f * hNoise;
             return new float[]{clamp(mappedTemp, -0.98f, 0.98f), clamp(mappedHumid, -0.98f, 0.98f)};
         }
 
@@ -425,6 +425,9 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
         if (elevMeters <= 32) {
             return -0.15f; // coast (beach / snowy_beach / stony_shore)
         }
+        if (elevMeters > 2000) {
+            return clamp(0.55f + 0.40f * cNoise, 0.32f, 0.95f); // strictly farInland for high alpine peaks
+        }
         // Inland: span nearInland (-0.11..0.03), midInland (0.03..0.30), farInland (0.30..1.0)
         float elevFactor = clamp((elevMeters - 32.0f) / 1400.0f, 0.0f, 0.72f);
         return clamp(0.05f + elevFactor + 0.88f * cNoise, -0.10f, 0.92f);
@@ -439,7 +442,7 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
             return (slope > 0.22f || eNoise < -0.05f) ? -0.52f : 0.26f;
         }
         if (elevMeters > 2000 || slope > 0.68f) {
-            return clamp(-0.72f + 0.72f * eNoise, -0.98f, -0.35f); // peaks / slopes (spans E0 < -0.78 and E1)
+            return clamp(-0.74f + 0.55f * eNoise, -0.98f, -0.42f); // strictly E0/E1 peaks/slopes
         }
         if (elevMeters > 650 || slope > 0.28f) {
             return clamp(-0.22f + 0.85f * eNoise, -0.75f, 0.56f); // plateaus / hills / meadows
