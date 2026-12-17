@@ -1858,6 +1858,12 @@ public class DatapackCompatEvalTest {
 
         LoadedPacks obsLoaded = loadRegistriesWithPacks(List.of(modResourcesRoot, wwooDimPack));
         try {
+            // Verify MinecraftServerMixin (@Inject createLevels) transformed MinecraftServer cleanly under Fabric Mixin
+            boolean hasCreateLevelsInject = java.util.Arrays.stream(MinecraftServer.class.getDeclaredMethods())
+                    .anyMatch(m -> m.getName().contains("applyDatapackBiomeClimateOverrides"));
+            assertTrue(hasCreateLevelsInject,
+                    "MinecraftServerMixin must inject applyDatapackBiomeClimateOverrides onto MinecraftServer.createLevels");
+
             assertTrue(TerrainDiffusionBiomeSource.applyDatapackMultiNoiseOverride(
                     obsLoaded.resourceManager, obsLoaded.registries),
                     "applyDatapackMultiNoiseOverride must parse 1-21-overlay dimension/overworld.json");
