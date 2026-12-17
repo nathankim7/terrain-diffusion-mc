@@ -1076,7 +1076,7 @@ public class DatapackCompatEvalTest {
 
     private record LoadedPacks(RegistryAccess.Frozen registries, CloseableResourceManager resourceManager) {}
 
-    private record SurfaceCandidate(ChunkPos pos, Holder<Biome> biome) {}
+    private record SurfaceCandidate(ChunkPos pos, Holder<Biome> biome, int floorY) {}
 
     private record FeatureRun(
             Map<ResourceLocation, Boolean> placed,
@@ -1121,6 +1121,7 @@ public class DatapackCompatEvalTest {
             for (ResourceLocation featId : FEATURES_TO_TEST) {
                 if (Boolean.TRUE.equals(featureResults.get(featId))) continue;
                 if (featureChunksTried.get(featId) >= MAX_CHUNKS_PER_FEATURE) continue;
+                if (featId.getPath().equals("disk_sand") && candidate.floorY() >= generator.getSeaLevel()) continue;
                 PlacedFeature pf = placedFeatureReg.get(featId);
                 if (pf != null && biomeListsFeature(candidate.biome(), pf)) todo.add(featId);
             }
@@ -1305,7 +1306,8 @@ public class DatapackCompatEvalTest {
                 int surfaceY = generator.getBaseHeight(x, z, Heightmap.Types.WORLD_SURFACE_WG, heightAccessor, randomState);
                 Holder<Biome> biome = biomeSource.getNoiseBiome(
                         QuartPos.fromBlock(x), QuartPos.fromBlock(surfaceY), QuartPos.fromBlock(z), sampler);
-                candidates.add(new SurfaceCandidate(new ChunkPos(cx, cz), biome));
+                int floorY = generator.getBaseHeight(x, z, Heightmap.Types.OCEAN_FLOOR_WG, heightAccessor, randomState);
+                candidates.add(new SurfaceCandidate(new ChunkPos(cx, cz), biome, floorY));
             }
         }
         Collections.shuffle(candidates, new Random(shuffleSeed));
