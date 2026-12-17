@@ -1555,5 +1555,176 @@ public class DatapackCompatEvalTest {
         } finally {
             wwooLoaded.resourceManager.close();
         }
+
+        // 3. Verify explicit WWOO-style dimension/overworld.json multi_noise parameter boxes (without #minecraft:is_overworld)
+        Path wwooDimPack = Files.createTempDirectory("td-wwoo-dim-multinoise");
+        writeJson(wwooDimPack.resolve("pack.mcmeta"), """
+                {
+                  "pack": {
+                    "pack_format": 48,
+                    "description": "WWOO dimension/overworld.json explicit multi_noise test"
+                  },
+                  "overlays": {
+                    "entries": [
+                      {
+                        "formats": {"min_inclusive": 48, "max_inclusive": 48},
+                        "directory": "1-21-overlay"
+                      }
+                    ]
+                  }
+                }
+                """);
+        writeJson(wwooDimPack.resolve("1-21-overlay/data/wwootest/worldgen/biome/obsidian_badlands.json"), """
+                {
+                  "has_precipitation": false,
+                  "temperature": 1.6,
+                  "downfall": 0.0,
+                  "effects": {
+                    "sky_color": 7907327,
+                    "fog_color": 12638463,
+                    "water_color": 4159204,
+                    "water_fog_color": 329011
+                  },
+                  "carvers": {},
+                  "features": [[], [], [], [], [], [], [], [], [], []],
+                  "spawners": {},
+                  "spawn_costs": {}
+                }
+                """);
+        writeJson(wwooDimPack.resolve("1-21-overlay/data/minecraft/dimension/overworld.json"), """
+                {
+                  "type": "minecraft:overworld",
+                  "generator": {
+                    "type": "minecraft:noise",
+                    "settings": "minecraft:overworld",
+                    "biome_source": {
+                      "type": "minecraft:multi_noise",
+                      "biomes": [
+                        {
+                          "biome": "wwootest:obsidian_badlands",
+                          "parameters": {
+                            "temperature": [0.35, 1.0],
+                            "humidity": [-1.0, 1.0],
+                            "continentalness": [-1.2, 1.0],
+                            "erosion": [-1.0, 1.0],
+                            "weirdness": [-1.0, 1.0],
+                            "depth": 0.0,
+                            "offset": 0.0
+                          }
+                        },
+                        {
+                          "biome": "minecraft:plains",
+                          "parameters": {
+                            "temperature": [-1.0, 0.35],
+                            "humidity": [-1.0, 1.0],
+                            "continentalness": [-1.2, 1.0],
+                            "erosion": [-1.0, 1.0],
+                            "weirdness": [-1.0, 1.0],
+                            "depth": 0.0,
+                            "offset": 0.0
+                          }
+                        }
+                      ]
+                    }
+                  }
+                }
+                """);
+        writeJson(wwooDimPack.resolve("1-21-overlay/data/minecraft/worldgen/noise_settings/overworld.json"), """
+                {
+                  "sea_level": 63,
+                  "disable_mob_generation": false,
+                  "aquifers_enabled": true,
+                  "ore_veins_enabled": true,
+                  "legacy_random_source": false,
+                  "default_block": {"Name": "minecraft:stone"},
+                  "default_fluid": {"Name": "minecraft:water", "Properties": {"level": "0"}},
+                  "noise": {"min_y": -64, "height": 384, "size_horizontal": 1, "size_vertical": 2},
+                  "noise_router": {
+                    "barrier": 0, "fluid_level_floodedness": 0, "fluid_level_spread": 0, "lava": 0,
+                    "temperature": 0, "vegetation": 0, "continents": 0, "erosion": 0,
+                    "depth": 0, "ridges": 0, "initial_density_without_jaggedness": 0, "final_density": 0,
+                    "vein_toggle": 0, "vein_ridged": 0, "vein_gap": 0
+                  },
+                  "spawn_target": [],
+                  "surface_rule": {
+                    "type": "minecraft:condition",
+                    "if_true": {"type": "minecraft:above_preliminary_surface"},
+                    "then_run": {
+                      "type": "minecraft:condition",
+                      "if_true": {
+                        "type": "minecraft:stone_depth",
+                        "offset": 0,
+                        "surface_type": "floor",
+                        "add_surface_depth": false,
+                        "secondary_depth_range": 0
+                      },
+                      "then_run": {
+                        "type": "minecraft:condition",
+                        "if_true": {
+                          "type": "minecraft:biome",
+                          "biome_is": ["wwootest:obsidian_badlands"]
+                        },
+                        "then_run": {
+                          "type": "minecraft:block",
+                          "result_state": {"Name": "minecraft:black_terracotta"}
+                        }
+                      }
+                    }
+                  }
+                }
+                """);
+
+        LoadedPacks obsLoaded = loadRegistriesWithPacks(List.of(modResourcesRoot, wwooDimPack));
+        try {
+            assertTrue(TerrainDiffusionBiomeSource.applyDatapackMultiNoiseOverride(
+                    obsLoaded.resourceManager, obsLoaded.registries),
+                    "applyDatapackMultiNoiseOverride must parse 1-21-overlay dimension/overworld.json");
+
+            RegistryAccess.Frozen regs = obsLoaded.registries;
+            ResourceKey<Biome> obsKey = ResourceKey.create(
+                    Registries.BIOME, ResourceLocation.fromNamespaceAndPath("wwootest", "obsidian_badlands"));
+            WorldPreset tdPreset = regs.registryOrThrow(Registries.WORLD_PRESET).get(
+                    ResourceLocation.fromNamespaceAndPath("terrain-diffusion-mc", "terrain_diffusion"));
+            LevelStem overworldStem = tdPreset.overworld().orElseThrow();
+            NoiseBasedChunkGenerator generator = (NoiseBasedChunkGenerator) overworldStem.generator();
+            BiomeSource biomeSource = generator.getBiomeSource();
+            assertTrue(biomeSource.possibleBiomes().stream().anyMatch(h -> h.is(obsKey)),
+                    "dimension/overworld.json biome wwootest:obsidian_badlands must enter possibleBiomes() without #is_overworld");
+
+            NoiseGeneratorSettings tdNoise = regs.registryOrThrow(Registries.NOISE_SETTINGS).getOrThrow(
+                    ResourceKey.create(Registries.NOISE_SETTINGS,
+                            ResourceLocation.fromNamespaceAndPath("terrain-diffusion-mc", "terrain_diffusion")));
+            RandomState randomState = RandomState.create(tdNoise, regs.lookupOrThrow(Registries.NOISE), 12345L);
+            LevelHeightAccessor heightAccessor = LevelHeightAccessor.create(
+                    overworldStem.type().value().minY(), overworldStem.type().value().height());
+
+            var foundObs = biomeSource.findBiomeHorizontal(
+                    0, 80, 0, 2048, 32, h -> h.is(obsKey), RandomSource.create(42L), true, randomState.sampler());
+            assertNotNull(foundObs, "wwootest:obsidian_badlands must be located via explicit multi_noise parameters");
+
+            ChunkPos cp = new ChunkPos(foundObs.getFirst());
+            ProtoChunk chunk = new ProtoChunk(cp, UpgradeData.EMPTY, heightAccessor,
+                    regs.registryOrThrow(Registries.BIOME), null);
+            ChunkWorldGenLevel wgl = new ChunkWorldGenLevel(
+                    chunk, regs, overworldStem.type().value(), biomeSource, 12345L, generator.getSeaLevel());
+            StructureManager noStruct = new StructureManager(wgl, new WorldOptions(12345L, false, false), null);
+            populateSurfaceChunk(generator, randomState, regs, heightAccessor, noStruct, chunk);
+
+            boolean foundBlackTerracotta = false;
+            for (int lx = 0; lx < 16 && !foundBlackTerracotta; lx++) {
+                for (int lz = 0; lz < 16 && !foundBlackTerracotta; lz++) {
+                    int topY = chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, lx, lz);
+                    if (chunk.getBlockState(new BlockPos(cp.getMinBlockX() + lx, topY, cp.getMinBlockZ() + lz))
+                            .is(Blocks.BLACK_TERRACOTTA)) {
+                        foundBlackTerracotta = true;
+                    }
+                }
+            }
+            assertTrue(foundBlackTerracotta,
+                    "dimension/overworld.json custom biome must receive composed black_terracotta surface");
+        } finally {
+            TerrainDiffusionBiomeSource.clearDatapackMultiNoiseOverride();
+            obsLoaded.resourceManager.close();
+        }
     }
 }

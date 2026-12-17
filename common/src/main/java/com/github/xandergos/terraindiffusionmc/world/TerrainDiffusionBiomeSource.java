@@ -5,18 +5,25 @@ import com.github.xandergos.terraindiffusionmc.pipeline.FastNoiseLite;
 import com.github.xandergos.terraindiffusionmc.pipeline.LocalTerrainProvider;
 import com.github.xandergos.terraindiffusionmc.pipeline.LocalTerrainProvider.HeightmapData;
 import com.github.xandergos.terraindiffusionmc.pipeline.WorldPipelineModelConfig;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import com.mojang.datafixers.util.Pair;
+import com.mojang.serialization.JsonOps;
 import com.mojang.serialization.MapCodec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.HolderGetter;
+import net.minecraft.core.HolderLookup;
 import net.minecraft.core.HolderSet;
 import net.minecraft.core.QuartPos;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.RegistryOps;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.packs.resources.Resource;
+import net.minecraft.server.packs.resources.ResourceManager;
 import net.minecraft.tags.BiomeTags;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.LevelReader;
@@ -24,11 +31,14 @@ import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.BiomeSource;
 import net.minecraft.world.level.biome.Biomes;
 import net.minecraft.world.level.biome.Climate;
+import net.minecraft.world.level.biome.MultiNoiseBiomeSource;
 import net.minecraft.world.level.biome.MultiNoiseBiomeSourceParameterList;
 import net.minecraft.world.level.biome.MultiNoiseBiomeSourceParameterLists;
 import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
 import net.minecraft.world.level.levelgen.SurfaceRules;
 
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -92,10 +102,13 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
             SurfaceRules.RuleSource overworldSurfaceRule
     ) {}
 
+    private static volatile Climate.ParameterList<Holder<Biome>> datapackOverworldOverride;
+
     private final HolderGetter<Biome> biomeLookup;
     private final HolderGetter<MultiNoiseBiomeSourceParameterList> parameterListLookup;
     private final HolderGetter<NoiseGeneratorSettings> noiseSettingsLookup;
     private volatile ResolvedState resolvedState;
+    private volatile Climate.ParameterList<Holder<Biome>> lastAppliedOverride;
 
     public TerrainDiffusionBiomeSource(HolderGetter<Biome> biomeLookup) {
         this(biomeLookup, null, null);
@@ -128,17 +141,19 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
     }
 
     private ResolvedState ensureResolved() {
+        Climate.ParameterList<Holder<Biome>> override = datapackOverworldOverride;
         ResolvedState state = this.resolvedState;
-        if (state != null) {
+        if (state != null && this.lastAppliedOverride == override) {
             return state;
         }
         synchronized (this) {
+            override = datapackOverworldOverride;
             state = this.resolvedState;
-            if (state != null) {
+            if (state != null && this.lastAppliedOverride == override) {
                 return state;
             }
 
-            Climate.ParameterList<Holder<Biome>> params = resolveOverworldParameterList();
+            Climate.ParameterList<Holder<Biome>> params = resolveOverworldParameterList(override);
             Map<ResourceKey<Biome>, Holder<Biome>> possibleByKey = new LinkedHashMap<>();
             Set<ResourceKey<Biome>> paramKeys = new LinkedHashSet<>();
 
@@ -187,12 +202,85 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
                     fallback,
                     overworldRule
             );
+            this.lastAppliedOverride = override;
             this.resolvedState = state;
             return state;
         }
     }
 
-    private Climate.ParameterList<Holder<Biome>> resolveOverworldParameterList() {
+    public static void clearDatapackMultiNoiseOverride() {
+        datapackOverworldOverride = null;
+    }
+
+    /**
+     * Reads explicit multi_noise biome parameter lists from a datapack's
+     * {@code dimension/overworld.json} (or {@code worldgen/world_preset/normal.json})
+     * so packs like WWOO that supply custom 6D climate parameter boxes apply on Terrain Diffusion.
+     */
+    public static boolean applyDatapackMultiNoiseOverride(
+            ResourceManager resourceManager,
+            HolderLookup.Provider registries
+    ) {
+        if (resourceManager == null || registries == null) {
+            datapackOverworldOverride = null;
+            return false;
+        }
+        Climate.ParameterList<Holder<Biome>> parsed =
+                parseMultiNoiseFromDimensionJson(resourceManager, registries,
+                        ResourceLocation.withDefaultNamespace("dimension/overworld.json"), false);
+        if (parsed == null) {
+            parsed = parseMultiNoiseFromDimensionJson(resourceManager, registries,
+                    ResourceLocation.withDefaultNamespace("worldgen/world_preset/normal.json"), true);
+        }
+        datapackOverworldOverride = parsed;
+        return parsed != null;
+    }
+
+    private static Climate.ParameterList<Holder<Biome>> parseMultiNoiseFromDimensionJson(
+            ResourceManager resourceManager,
+            HolderLookup.Provider registries,
+            ResourceLocation resourceId,
+            boolean isWorldPreset
+    ) {
+        Optional<Resource> resOpt = resourceManager.getResource(resourceId);
+        if (resOpt.isEmpty()) {
+            return null;
+        }
+        try (var reader = new InputStreamReader(resOpt.get().open(), StandardCharsets.UTF_8)) {
+            JsonElement rootEl = JsonParser.parseReader(reader);
+            if (!rootEl.isJsonObject()) return null;
+            JsonObject root = rootEl.getAsJsonObject();
+            JsonObject stemObj = root;
+            if (isWorldPreset) {
+                if (!root.has("dimensions") || !root.get("dimensions").isJsonObject()) return null;
+                JsonObject dims = root.getAsJsonObject("dimensions");
+                if (!dims.has("minecraft:overworld") || !dims.get("minecraft:overworld").isJsonObject()) return null;
+                stemObj = dims.getAsJsonObject("minecraft:overworld");
+            }
+            if (!stemObj.has("generator") || !stemObj.get("generator").isJsonObject()) return null;
+            JsonObject gen = stemObj.getAsJsonObject("generator");
+            if (!gen.has("biome_source") || !gen.get("biome_source").isJsonObject()) return null;
+            JsonObject bs = gen.getAsJsonObject("biome_source");
+            if (!bs.has("type") || !bs.has("biomes") || !bs.get("biomes").isJsonArray()) return null;
+            String bsType = bs.get("type").getAsString();
+            if (!"minecraft:multi_noise".equals(bsType) && !"multi_noise".equals(bsType)) return null;
+
+            return MultiNoiseBiomeSource.DIRECT_CODEC.codec()
+                    .parse(RegistryOps.create(JsonOps.INSTANCE, registries), bs)
+                    .result()
+                    .filter(list -> !list.values().isEmpty())
+                    .orElse(null);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private Climate.ParameterList<Holder<Biome>> resolveOverworldParameterList(
+            Climate.ParameterList<Holder<Biome>> override
+    ) {
+        if (override != null) {
+            return override;
+        }
         if (parameterListLookup != null) {
             Optional<Holder.Reference<MultiNoiseBiomeSourceParameterList>> holder =
                     parameterListLookup.get(MultiNoiseBiomeSourceParameterLists.OVERWORLD);
