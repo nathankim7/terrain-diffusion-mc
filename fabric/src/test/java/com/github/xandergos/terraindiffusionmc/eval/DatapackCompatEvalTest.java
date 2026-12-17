@@ -380,11 +380,23 @@ public class DatapackCompatEvalTest {
                 Holder<Biome> colBiome = testChunk.getNoiseBiome(
                         sc[0] >> 2, topY >> 2, sc[1] >> 2);
                 String biomeId = colBiome.unwrapKey().map(k -> k.location().toString()).orElse("?");
-                Boolean ok = surfaceExpectationOk(biomeId, topBlock);
+                Boolean ok = topY < generator.getSeaLevel() ? surfaceExpectationSubmergedOk(biomeId, topBlock) : surfaceExpectationOk(biomeId, topBlock);
                 if (ok == null) continue;
                 surfaceChecks++;
                 if (ok) surfacePassed++;
-                else System.out.println("SURFACE_MISMATCH biome=" + biomeId + " topBlock=" + topBlock + " chunk=" + cp);
+                else {
+                    BiomeManager dbgBm = new BiomeManager(
+                            (qx, qy, qz) -> generator.getBiomeSource().getNoiseBiome(qx, qy, qz, randomState.sampler()), 12345L);
+                    StringBuilder dbg = new StringBuilder();
+                    for (int dy = 0; dy <= 3; dy++) {
+                        BlockPos dp = new BlockPos(cp.getMinBlockX() + sc[0], topY + dy, cp.getMinBlockZ() + sc[1]);
+                        dbg.append(" y+" + dy + "=" + dbgBm.getBiome(dp).unwrapKey().map(k -> k.location().getPath()).orElse("?"));
+                    }
+                    int below = testChunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, sc[0], sc[1]);
+                    System.out.println("SURFACE_MISMATCH biome=" + biomeId + " topBlock=" + topBlock + " chunk=" + cp + " topY=" + topY
+                            + " below1=" + BuiltInRegistries.BLOCK.getKey(testChunk.getBlockState(new BlockPos(sc[0], topY - 1, sc[1])).getBlock()).getPath()
+                            + " managerBiomes:" + dbg);
+                }
             }
 
             // Count surface non-air/non-stone blocks before decoration
@@ -584,6 +596,15 @@ public class DatapackCompatEvalTest {
 
     private static double round4(double v) {
         return Math.round(v * 10000.0) / 10000.0;
+    }
+
+    /** Vanilla surface rules gate grass/mycelium/sand-by-biome on being above water, so submerged columns only get a sanity check. */
+    private static Boolean surfaceExpectationSubmergedOk(String biomeId, String top) {
+        String b = biomeId.contains(":") ? biomeId.substring(biomeId.indexOf(':') + 1) : biomeId;
+        if (b.endsWith("ocean") || b.equals("river") || b.equals("frozen_river")) {
+            return !(top.equals("grass_block") || top.equals("mycelium") || top.equals("podzol"));
+        }
+        return !(top.equals("grass_block") || top.equals("mycelium") || top.equals("podzol"));
     }
 
     /** Expected top-block families for biomes whose vanilla surface rule is distinctive; null = no expectation. */
