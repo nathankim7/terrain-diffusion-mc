@@ -887,7 +887,7 @@ public class DatapackCompatEvalTest {
                 bm[r][c] = biomeFlat[r * W + c];
             }
         }
-        return new HeightmapData(hm, bm, W, H);
+        return new HeightmapData(hm, bm, W, H, climate);
     }
 
     private static Path locateCommonResourcesRoot() {
