@@ -610,7 +610,7 @@ public class DatapackCompatEvalTest {
         for (ResourceLocation f : featuresToTest) {
             String key = f.toString().replace(':', '_');
             metrics.put("feature_placed_" + key, featureResults.get(f) ? 1 : 0);
-            metrics.put("feature_chunk_count_" + key, featureChunksTried.get(f));
+            metrics.put("feature_biome_probe_count_" + key, featureChunksTried.get(f));
             metrics.put("feature_draw_count_" + key, featureDraws.get(f));
         }
 
