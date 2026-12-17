@@ -244,6 +244,45 @@ public class DatapackCompatEvalTest {
     }
 
     @Test
+    void biomeLocateStopsAtDistinctTileBudget() throws Exception {
+        int previousScale = WorldScaleManager.getCurrentScale();
+        int tileSize = com.github.xandergos.terraindiffusionmc.config.TerrainDiffusionConfig.tileSize();
+        int tileBudget = Integer.getInteger("terraindiffusion.locateMaxTiles", 256);
+        Set<String> suppliedTileOrigins = new HashSet<>();
+        short[][] heights = new short[tileSize][tileSize];
+        short[][] biomeIds = new short[tileSize][tileSize];
+        for (short[] row : heights) Arrays.fill(row, (short) 100);
+        for (short[] row : biomeIds) Arrays.fill(row, (short) 1);
+        HeightmapData flatTile = new HeightmapData(heights, biomeIds, tileSize, tileSize);
+
+        LocalTerrainProvider.setTestHeightmapSupplier((i1, j1, i2, j2) -> {
+            suppliedTileOrigins.add(i1 + ":" + j1);
+            return flatTile;
+        });
+        WorldScaleManager.setScaleForTesting(WorldScaleManager.DEFAULT_SCALE);
+        LoadedPacks loaded = null;
+        try {
+            loaded = loadRegistriesWithPacks(List.of(locateCommonResourcesRoot()));
+            WorldPreset preset = loaded.registries.registryOrThrow(Registries.WORLD_PRESET).get(
+                    ResourceLocation.fromNamespaceAndPath("terrain-diffusion-mc", "terrain_diffusion"));
+            BiomeSource source = preset.overworld().orElseThrow().generator().getBiomeSource();
+            int searchRadius = tileSize * ((int) Math.ceil(Math.sqrt(tileBudget)) + 2);
+
+            var found = source.findBiomeHorizontal(
+                    0, 100, 0, searchRadius, tileSize, h -> false,
+                    RandomSource.create(123L), true, Climate.empty());
+
+            assertNull(found, "An impossible biome predicate must exhaust the bounded search without a hit");
+            assertEquals(tileBudget, suppliedTileOrigins.size(),
+                    "Biome location must not request more distinct terrain tiles than its configured budget");
+        } finally {
+            if (loaded != null) loaded.resourceManager.close();
+            WorldScaleManager.setScaleForTesting(previousScale);
+            LocalTerrainProvider.clearTestHeightmapSupplier();
+        }
+    }
+
+    @Test
     void evaluateDatapackCompatibility() throws Exception {
         LocalTerrainProvider.setTestHeightmapSupplier(DatapackCompatEvalTest::syntheticTerrainTile);
 
