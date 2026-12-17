@@ -118,6 +118,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -388,6 +389,14 @@ public class DatapackCompatEvalTest {
                 ResourceLocation.fromNamespaceAndPath("testpack", "custom_watchtower")
         );
 
+        {
+            Map<String, Integer> dbg = new TreeMap<>();
+            for (int bx = -384; bx <= 384; bx += 16) for (int bz = -384; bz <= 384; bz += 16) {
+                Holder<Biome> hb = biomeSource.getNoiseBiome(QuartPos.fromBlock(bx), QuartPos.fromBlock(100), QuartPos.fromBlock(bz), climateSampler);
+                dbg.merge(hb.unwrapKey().get().location().toString(), 1, Integer::sum);
+            }
+            System.out.println("PROBE_AREA_BIOMES " + dbg);
+        }
         Path tempLevelRoot = Files.createTempDirectory("td-eval-level");
         LevelStorageSource.LevelStorageAccess levelAccess =
                 LevelStorageSource.createDefault(tempLevelRoot).createAccess("eval");
@@ -402,10 +411,14 @@ public class DatapackCompatEvalTest {
         for (ResourceLocation structId : targetStructures) {
             if (scheduledStructures.contains(structId)) {
                 structuresScheduled++;
+            } else {
+                System.out.println("STRUCT_NOT_SCHEDULED " + structId);
             }
             Structure struct = structureReg.get(structId);
+            System.out.println("STRUCT_DEBUG " + structId + " registered=" + (struct != null));
             if (struct != null) {
                 boolean generated = false;
+                Exception lastGenError = null;
                 for (int cx = -24; cx <= 24 && !generated; cx += 6) {
                     for (int cz = -24; cz <= 24 && !generated; cz += 6) {
                         ChunkPos cp = new ChunkPos(cx, cz);
@@ -425,12 +438,15 @@ public class DatapackCompatEvalTest {
                             if (start != null && start.isValid() && !start.getPieces().isEmpty()) {
                                 generated = true;
                             }
-                        } catch (Exception ignored) {
+                        } catch (Exception ex) {
+                            if (lastGenError == null) lastGenError = ex;
                         }
                     }
                 }
                 if (generated) {
                     structuresGenerated++;
+                } else {
+                    System.out.println("STRUCT_NOT_GENERATED " + structId + " err=" + lastGenError);
                 }
             }
         }
@@ -923,6 +939,7 @@ public class DatapackCompatEvalTest {
                         QuartPos.fromBlock(cz * 16 + 8),
                         sampler);
                 ChunkPos cp = new ChunkPos(cx, cz);
+                if (b.is(Biomes.LUSH_CAVES) || b.is(Biomes.DRIPSTONE_CAVES) || b.is(Biomes.DEEP_DARK)) continue;
                 b.unwrapKey().ifPresent(k -> byBiome.putIfAbsent(k.location(), cp));
             }
         }

@@ -83,7 +83,8 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
     @Override
     protected Stream<Holder<Biome>> collectPossibleBiomes() {
         requireBiomeIdMap();
-        return biomeIdMap.values().stream();
+        return Stream.concat(biomeIdMap.values().stream(),
+                CaveBiomeLayer.BIOMES.stream().map(biomeLookup::getOrThrow));
     }
 
     @Override
@@ -110,6 +111,9 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
         if (data != null && data.biomeIds != null) {
             int localX = Math.max(0, Math.min(data.width  - 1, blockX - blockStartX));
             int localZ = Math.max(0, Math.min(data.height - 1, blockZ - blockStartZ));
+            int surfaceY = HeightConverter.convertToMinecraftHeight(data.heightmap[localZ][localX]);
+            ResourceKey<Biome> cave = CaveBiomeLayer.resolve(blockX, QuartPos.toBlock(y), blockZ, surfaceY);
+            if (cave != null) return biomeLookup.getOrThrow(cave);
             Holder<Biome> entry = biomeIdMap.get(data.biomeIds[localZ][localX]);
             if (entry != null) return entry;
         }
