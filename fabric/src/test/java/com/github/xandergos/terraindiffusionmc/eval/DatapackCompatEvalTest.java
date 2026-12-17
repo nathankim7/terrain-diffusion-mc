@@ -350,6 +350,8 @@ public class DatapackCompatEvalTest {
             featureResults.put(f, false);
         }
 
+        int surfaceChecks = 0;
+        int surfacePassed = 0;
         Registry<PlacedFeature> placedFeatureReg = registries.registryOrThrow(Registries.PLACED_FEATURE);
         for (ChunkPos cp : probeChunks) {
             ProtoChunk testChunk = new ProtoChunk(
@@ -364,6 +366,21 @@ public class DatapackCompatEvalTest {
                     worldGenLevel, new WorldOptions(12345L, false, false), null);
             populateSurfaceChunk(
                     generator, randomState, registries, heightAccessor, noStructures, testChunk);
+
+            for (int[] sc : new int[][]{{2, 2}, {8, 8}, {13, 3}, {3, 13}, {13, 13}}) {
+                int topY = testChunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, sc[0], sc[1]) - 1;
+                if (topY <= heightAccessor.getMinBuildHeight()) continue;
+                String topBlock = BuiltInRegistries.BLOCK.getKey(
+                        testChunk.getBlockState(new BlockPos(sc[0], topY, sc[1])).getBlock()).getPath();
+                Holder<Biome> colBiome = testChunk.getNoiseBiome(
+                        sc[0] >> 2, topY >> 2, sc[1] >> 2);
+                String biomeId = colBiome.unwrapKey().map(k -> k.location().toString()).orElse("?");
+                Boolean ok = surfaceExpectationOk(biomeId, topBlock);
+                if (ok == null) continue;
+                surfaceChecks++;
+                if (ok) surfacePassed++;
+                else System.out.println("SURFACE_MISMATCH biome=" + biomeId + " topBlock=" + topBlock + " chunk=" + cp);
+            }
 
             // Count surface non-air/non-stone blocks before decoration
             int beforeBlocks = countNonBaseBlocks(testChunk);
@@ -529,6 +546,8 @@ public class DatapackCompatEvalTest {
         Map<String, Object> metrics = new LinkedHashMap<>();
         metrics.put("overall_compat_score", round4(overallScore));
         metrics.put("scales_ok", scalesOk);
+        metrics.put("surface_checks", surfaceChecks);
+        metrics.put("surface_score", surfaceChecks == 0 ? 0.0 : round4((double) surfacePassed / surfaceChecks));
         metrics.put("biome_score", round4(biomeScore));
         metrics.put("biome_vanilla_possible_cov", round4(biomeVanillaPossibleCov));
         metrics.put("biome_vanilla_gen_cov", round4(biomeVanillaGenCov));
@@ -560,6 +579,30 @@ public class DatapackCompatEvalTest {
 
     private static double round4(double v) {
         return Math.round(v * 10000.0) / 10000.0;
+    }
+
+    /** Expected top-block families for biomes whose vanilla surface rule is distinctive; null = no expectation. */
+    private static Boolean surfaceExpectationOk(String biomeId, String top) {
+        String b = biomeId.contains(":") ? biomeId.substring(biomeId.indexOf(':') + 1) : biomeId;
+        boolean sandy = top.equals("sand") || top.equals("red_sand") || top.contains("sandstone");
+        if (b.equals("desert")) return sandy;
+        if (b.equals("beach") || b.equals("snowy_beach")) return sandy || top.equals("snow_block") || top.equals("gravel");
+        if (b.equals("mushroom_fields")) return top.equals("mycelium");
+        if (b.equals("mangrove_swamp")) return top.equals("mud") || top.equals("grass_block") || top.equals("dirt");
+        if (b.equals("badlands") || b.equals("eroded_badlands") || b.equals("wooded_badlands")) {
+            return top.contains("terracotta") || top.equals("red_sand") || top.equals("sand")
+                    || top.equals("coarse_dirt") || top.equals("grass_block") || top.equals("stone");
+        }
+        if (b.endsWith("ocean") || b.equals("river") || b.equals("frozen_river")) {
+            return !(top.equals("grass_block") || top.equals("mycelium") || top.equals("podzol") || top.equals("snow_block") && !b.contains("frozen"));
+        }
+        if (b.equals("plains") || b.equals("sunflower_plains") || b.equals("forest") || b.equals("flower_forest")
+                || b.equals("birch_forest") || b.equals("meadow") || b.equals("swamp") || b.equals("jungle")
+                || b.equals("savanna") || b.equals("dark_forest") || b.equals("cherry_grove")) {
+            return top.equals("grass_block") || top.equals("dirt") || top.equals("stone") || top.equals("coarse_dirt") || top.equals("podzol") || top.equals("snow_block") || top.equals("gravel") || top.equals("sand");
+        }
+        if (b.equals("stony_shore")) return top.equals("stone") || top.equals("gravel") || top.contains("stone");
+        return null;
     }
 
     private static void populateSurfaceChunk(
