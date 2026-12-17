@@ -1,12 +1,9 @@
 # BLOCKERS
 
 ## Biome location latency vs. tile inference (Lane 3)
-`TerrainDiffusionBiomeSource.findBiomeHorizontal` / `findClosestBiome3d` can only answer by sampling `getNoiseBiome`,
-and every new 256-block tile costs a full diffusion-model inference (seconds on GPU, much more on CPU). `LocalTerrainProvider`
-also keeps only 64 tiles in its LRU cache. The search is therefore a bounded square-ring scan capped at
-`-Dterraindiffusion.locateMaxTiles` (default 256) distinct tiles; biomes rarer than that radius are reported as not found
-instead of stalling the server. A true fix needs a cheap, low-resolution climate/biome pre-pass (coarse pipeline level) that does
-not run the full-resolution model.
+Originally, `TerrainDiffusionBiomeSource.findBiomeHorizontal` / `findClosestBiome3d` sampled `getNoiseBiome` -> `fetchHeightmap`, triggering full 256×256 ONNX diffusion tile inference (10–45 s per tile on CPU). During spawn chunk generation (`STRUCTURE_STARTS`), `ChunkGeneratorStructureState.generateRingPositions` calls `findBiomeHorizontal` 128 times across concentric rings out to ~24,000 blocks (`radius = 112`, `bl = false`), stalling world creation for hours on out-of-range 256×256 tiles.
+
+**Mitigation implemented:** On the real ONNX `WorldPipeline`, `TerrainDiffusionBiomeSource.locate` never calls `fetchHeightmap` on uncached 256×256 tiles: it checks `LocalTerrainProvider.getCachedHeightmap` first and otherwise falls back to cheap coarse pipeline sampling (`LocalTerrainProvider.sampleCoarseAtBlock`). For stronghold-ring calls (`!bl && radius <= 128 && interval <= 1`), `allowCompute` is `false` so only already-cached tiles/coarse windows (such as those warmed by `SpawnSelector`) are queried; for interactive `/locate biome` (`findClosestBiome3d`), `allowCompute` is `true` capped at `-Dterraindiffusion.locateMaxCoarseTiles` (default `9` coarse stride regions). Synthetic `TestHeightmapSupplier` tests still exercise the full-res `LOCATE_MAX_TILES` (`256`) budget. Remaining limit: coarse pixels span `256 * scale` blocks (`512` m/blocks at scale 2), so `/locate biome` estimates macro-climate/elevation rather than sub-512-block islands or rivers.
 
 ## Real-terrain check covers the pipeline and climate path, not biome or feature coverage (@xenon, run 51862e4a)
 **Blocker:** real-terrain evidence covers no temperate biome, so feature and structure placement on real temperate land is untested, and `TerrainDiffusionBiomeSource` has not run on real climate.

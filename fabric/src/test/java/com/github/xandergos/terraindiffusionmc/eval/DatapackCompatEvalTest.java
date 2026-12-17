@@ -2,8 +2,13 @@ package com.github.xandergos.terraindiffusionmc.eval;
 
 import com.github.xandergos.terraindiffusionmc.TerrainDiffusionLifecycle;
 import com.github.xandergos.terraindiffusionmc.config.TerrainDiffusionConfig;
+import com.github.xandergos.terraindiffusionmc.infinitetensor.FloatTensor;
+import com.github.xandergos.terraindiffusionmc.infinitetensor.InfiniteTensor;
+import com.github.xandergos.terraindiffusionmc.infinitetensor.MemoryTileStore;
+import com.github.xandergos.terraindiffusionmc.infinitetensor.TensorWindow;
 import com.github.xandergos.terraindiffusionmc.pipeline.BiomeClassifier;
 import com.github.xandergos.terraindiffusionmc.pipeline.LocalTerrainProvider;
+import com.github.xandergos.terraindiffusionmc.pipeline.LocalTerrainProvider.CoarseSample;
 import com.github.xandergos.terraindiffusionmc.pipeline.LocalTerrainProvider.HeightmapData;
 import com.github.xandergos.terraindiffusionmc.world.TerrainDiffusionBiomeSource;
 import com.github.xandergos.terraindiffusionmc.world.TerrainDiffusionDensityFunction;
@@ -279,6 +284,111 @@ public class DatapackCompatEvalTest {
         } finally {
             if (loaded != null) loaded.resourceManager.close();
             WorldScaleManager.setScaleForTesting(previousScale);
+            LocalTerrainProvider.clearTestHeightmapSupplier();
+        }
+    }
+
+    @Test
+    void strongholdRingAndCoarseLocateDoNotTriggerUncachedHighResTiles() throws Exception {
+        int previousScale = WorldScaleManager.getCurrentScale();
+        int tileSize = TerrainDiffusionConfig.tileSize();
+        short[][] heights = new short[tileSize][tileSize];
+        short[][] biomeIds = new short[tileSize][tileSize];
+        for (short[] row : heights) Arrays.fill(row, (short) 100);
+        for (short[] row : biomeIds) Arrays.fill(row, (short) 1);
+        HeightmapData cachedSpawnTile = new HeightmapData(heights, biomeIds, tileSize, tileSize);
+
+        java.util.concurrent.atomic.AtomicInteger highResFetches = new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.atomic.AtomicInteger uncachedCoarseComputes = new java.util.concurrent.atomic.AtomicInteger();
+
+        LocalTerrainProvider.setTestHeightmapSupplier((i1, j1, i2, j2) -> {
+            highResFetches.incrementAndGet();
+            return cachedSpawnTile;
+        });
+        LocalTerrainProvider.setTestCoarseSupplier((ci, cj, allowCompute) -> {
+            boolean inPrewarmedCenter = ci >= -8 && ci < 8 && cj >= -8 && cj < 8;
+            if (!inPrewarmedCenter) {
+                if (!allowCompute) {
+                    return null;
+                }
+                uncachedCoarseComputes.incrementAndGet();
+            }
+            // Place hot arid desert outside the pre-warmed center so findClosestBiome3d must cross coarse tiles
+            if (cj >= 9) {
+                return new CoarseSample((short) 120, 28.0f, 120.0f);
+            }
+            return new CoarseSample((short) 120, 12.0f, 900.0f);
+        });
+        WorldScaleManager.setScaleForTesting(WorldScaleManager.DEFAULT_SCALE);
+        LoadedPacks loaded = null;
+        try {
+            loaded = loadRegistriesWithPacks(List.of(locateCommonResourcesRoot()));
+            WorldPreset preset = loaded.registries.registryOrThrow(Registries.WORLD_PRESET).get(
+                    ResourceLocation.fromNamespaceAndPath("terrain-diffusion-mc", "terrain_diffusion"));
+            LevelStem stem = preset.overworld().orElseThrow();
+            NoiseBasedChunkGenerator generator = (NoiseBasedChunkGenerator) stem.generator();
+            BiomeSource source = generator.getBiomeSource();
+
+            // Prime only the spawn tile (0, 0) into LocalTerrainProvider.CACHE
+            source.getNoiseBiome(0, 16, 0, Climate.empty());
+            assertEquals(1, highResFetches.get());
+            highResFetches.set(0);
+
+            // 1. Stronghold ring placement across [-24000, +24000] must trigger 0 high-res tiles and 0 uncached coarse tiles
+            NoiseGeneratorSettings tdNoise = loaded.registries.registryOrThrow(Registries.NOISE_SETTINGS).getOrThrow(
+                    ResourceKey.create(Registries.NOISE_SETTINGS,
+                            ResourceLocation.fromNamespaceAndPath("terrain-diffusion-mc", "terrain_diffusion")));
+            RandomState randomState = RandomState.create(tdNoise, loaded.registries.lookupOrThrow(Registries.NOISE), 12345L);
+            ChunkGeneratorStructureState structureState = ChunkGeneratorStructureState.createForNormal(
+                    randomState, 12345L, source, loaded.registries.lookupOrThrow(Registries.STRUCTURE_SET));
+            structureState.ensureStructuresGenerated();
+
+            Holder<StructureSet> strongholdSet = loaded.registries.registryOrThrow(Registries.STRUCTURE_SET).getHolderOrThrow(
+                    ResourceKey.create(Registries.STRUCTURE_SET, ResourceLocation.withDefaultNamespace("strongholds")));
+            ConcentricRingsStructurePlacement rings = (ConcentricRingsStructurePlacement) strongholdSet.value().placement();
+            List<ChunkPos> ringPositions = structureState.getRingPositionsFor(rings);
+
+            assertNotNull(ringPositions);
+            assertEquals(128, ringPositions.size(), "All 128 stronghold ring positions must resolve without stalling");
+            assertEquals(0, highResFetches.get(),
+                    "Stronghold ring placement must never trigger uncached 256x256 diffusion tile inference");
+            assertEquals(0, uncachedCoarseComputes.get(),
+                    "Stronghold ring placement must not trigger uncached coarse ONNX inference");
+
+            // 2. Cached spawn tile is still queried cleanly with 0 fetches
+            var foundPlains = source.findBiomeHorizontal(
+                    0, 80, 0, 112, 1, h -> h.is(Biomes.PLAINS), RandomSource.create(42L), false, Climate.empty());
+            assertNotNull(foundPlains, "Already-cached spawn tile should satisfy horizontal locate");
+            assertEquals(0, highResFetches.get());
+
+            // 3. /locate biome (findClosestBiome3d) uses coarse sampling when tiles aren't cached
+            var foundDesert = source.findClosestBiome3d(
+                    new BlockPos(0, 80, 0), 8192, 512, 64, h -> h.is(Biomes.DESERT), Climate.empty(), null);
+            assertNotNull(foundDesert, "Coarse locate should find desert without running 256x256 tile inference");
+            assertEquals(0, highResFetches.get(),
+                    "Real-pipeline /locate biome must never trigger uncached 256x256 diffusion tiles");
+            assertTrue(uncachedCoarseComputes.get() > 0,
+                    "Interactive 3D biome locate should sample coarse tiles when searching beyond pre-warmed area");
+
+            // 4. Verify InfiniteTensor.isRangeCached mirrors MemoryTileStore coarse window bounds accurately
+            MemoryTileStore tileStore = new MemoryTileStore();
+            TensorWindow coarseWindow = new TensorWindow(new int[] { 7, 64, 64 }, new int[] { 7, 48, 48 });
+            InfiniteTensor mockCoarse = tileStore.getOrCreate(
+                    "base_coarse_map", new Integer[] { 7, null, null },
+                    (wi, args) -> new FloatTensor(new int[] { 7, 64, 64 }),
+                    coarseWindow, new InfiniteTensor[0], new TensorWindow[0], 100L * 1024L * 1024L);
+            mockCoarse.getSlice(new int[] { 0, -8, -8 }, new int[] { 7, 8, 8 });
+            assertTrue(mockCoarse.isRangeCached(new int[] { 0, -32, -32 }, new int[] { 7, 48, 48 }),
+                    "[-32, 48) interior must be fully cached by windows [-1..0, -1..0]");
+            assertFalse(mockCoarse.isRangeCached(new int[] { 0, -48, -48 }, new int[] { 7, -47, -47 }),
+                    "-48 overlaps window -2 which has not been computed");
+            tileStore.clearAllCaches();
+            assertFalse(mockCoarse.isRangeCached(new int[] { 0, -32, -32 }, new int[] { 7, 48, 48 }),
+                    "Clearing MemoryTileStore must clear thread-safe cached-range visibility");
+        } finally {
+            if (loaded != null) loaded.resourceManager.close();
+            WorldScaleManager.setScaleForTesting(previousScale);
+            LocalTerrainProvider.clearTestCoarseSupplier();
             LocalTerrainProvider.clearTestHeightmapSupplier();
         }
     }

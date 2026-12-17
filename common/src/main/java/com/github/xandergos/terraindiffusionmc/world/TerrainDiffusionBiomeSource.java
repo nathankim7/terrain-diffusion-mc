@@ -3,7 +3,9 @@ package com.github.xandergos.terraindiffusionmc.world;
 import com.github.xandergos.terraindiffusionmc.config.TerrainDiffusionConfig;
 import com.github.xandergos.terraindiffusionmc.pipeline.FastNoiseLite;
 import com.github.xandergos.terraindiffusionmc.pipeline.LocalTerrainProvider;
+import com.github.xandergos.terraindiffusionmc.pipeline.LocalTerrainProvider.CoarseSample;
 import com.github.xandergos.terraindiffusionmc.pipeline.LocalTerrainProvider.HeightmapData;
+import com.github.xandergos.terraindiffusionmc.pipeline.WorldPipeline;
 import com.github.xandergos.terraindiffusionmc.pipeline.WorldPipelineModelConfig;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -412,18 +414,41 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
         if (data == null || data.heightmap == null) {
             return defaultEntry;
         }
+        return classifyFromHeightmap(state, data, blockStartX, blockStartZ, blockX, blockY, blockZ);
+    }
 
+    private static Holder<Biome> classifyFromHeightmap(
+            ResolvedState state, HeightmapData data, int blockStartX, int blockStartZ,
+            int blockX, int blockY, int blockZ) {
         int localX = Math.max(0, Math.min(data.width - 1, blockX - blockStartX));
         int localZ = Math.max(0, Math.min(data.height - 1, blockZ - blockStartZ));
 
         short elevMeters = data.heightmap[localZ][localX];
         short baseBiomeId = data.biomeIds != null ? data.biomeIds[localZ][localX] : (short) 1;
         float slope = computeLocalSlope(data, localX, localZ);
+        boolean hasClimate = data.climate != null && data.climate.length >= 4 * data.width * data.height;
+        float tempC = 0.0f;
+        float precip = 0.0f;
+        if (hasClimate) {
+            int plane = data.width * data.height;
+            int idx = localZ * data.width + localX;
+            tempC = data.climate[idx];
+            precip = Math.max(0.0f, data.climate[2 * plane + idx]);
+        }
+        return classifyAtBlock(state, blockX, blockY, blockZ, elevMeters, baseBiomeId, slope, tempC, precip,
+                hasClimate);
+    }
+
+    private static Holder<Biome> classifyAtBlock(
+            ResolvedState state, int blockX, int blockY, int blockZ,
+            short elevMeters, short baseBiomeId, float slope,
+            float tempC, float precip, boolean hasClimate) {
+        Holder<Biome> defaultEntry = state.fallbackBiome();
         int surfaceY = HeightConverter.convertToMinecraftHeight(elevMeters);
         int belowSurface = surfaceY - blockY;
 
-        float[] tempHumid = resolveTemperatureAndHumidity(data, localX, localZ, baseBiomeId, elevMeters, blockX,
-                blockZ);
+        float[] tempHumid = resolveTemperatureAndHumidity(
+                hasClimate, tempC, precip, baseBiomeId, elevMeters, blockX, blockZ);
         float temperature = tempHumid[0];
         float humidity = tempHumid[1];
 
@@ -495,15 +520,11 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
     }
 
     private static float[] resolveTemperatureAndHumidity(
-            HeightmapData data, int localX, int localZ, short baseBiomeId, short elevMeters, int blockX, int blockZ) {
+            boolean hasClimate, float tempC, float precip, short baseBiomeId, short elevMeters, int blockX, int blockZ) {
         float tNoise = TEMP_JITTER_NOISE.GetNoise(blockX, blockZ);
         float hNoise = HUMIDITY_NOISE.GetNoise(blockX, blockZ);
 
-        if (data.climate != null && data.climate.length >= 4 * data.width * data.height) {
-            int plane = data.width * data.height;
-            int idx = localZ * data.width + localX;
-            float tempC = data.climate[idx];
-            float precip = Math.max(0.0f, data.climate[2 * plane + idx]);
+        if (hasClimate) {
             // Map tempC (-10..30) -> [-0.95..0.95] and precip (50..2200) -> [-0.85..0.85]
             float mappedTemp = ((tempC - 10.0f) / 18.0f) + 0.50f * tNoise;
             float mappedHumid = ((precip - 950.0f) / 900.0f) + 0.75f * hNoise;
@@ -677,6 +698,7 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
     }
 
     private static final int LOCATE_MAX_TILES = Integer.getInteger("terraindiffusion.locateMaxTiles", 256);
+    private static final int LOCATE_MAX_COARSE_TILES = Integer.getInteger("terraindiffusion.locateMaxCoarseTiles", 9);
     private static final int LOCATE_MIN_Y = -64;
     private static final int LOCATE_MAX_Y = 320;
 
@@ -688,13 +710,15 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
         int maxY = world != null ? world.getMaxBuildHeight() - 1 : LOCATE_MAX_Y;
         int vStep = Math.max(4, verticalBlockCheckInterval);
         int[] ys = verticalOffsets(origin.getY(), minY, maxY, vStep);
-        return locate(origin.getX(), origin.getZ(), ys, radius, horizontalBlockCheckInterval, predicate, noiseSampler);
+        return locate(origin.getX(), origin.getZ(), ys, radius, horizontalBlockCheckInterval, predicate, noiseSampler,
+                true);
     }
 
     @Override
     public Pair<BlockPos, Holder<Biome>> findBiomeHorizontal(int x, int y, int z, int radius, int blockCheckInterval,
             Predicate<Holder<Biome>> predicate, RandomSource random, boolean bl, Climate.Sampler noiseSampler) {
-        return locate(x, z, new int[] { y }, radius, blockCheckInterval, predicate, noiseSampler);
+        boolean allowComputeCoarse = bl || radius > 128 || blockCheckInterval > 1;
+        return locate(x, z, new int[] { y }, radius, blockCheckInterval, predicate, noiseSampler, allowComputeCoarse);
     }
 
     private static int[] verticalOffsets(int originY, int minY, int maxY, int step) {
@@ -711,18 +735,27 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
     }
 
     /**
-     * Bounded square-ring search over getNoiseBiome. Rings are expanded outward and
-     * the closest hit
-     * (Euclidean) inside the first ring containing a hit is returned. The number of
-     * distinct terrain
-     * tiles touched is capped so a search can never trigger unbounded model
-     * inference.
+     * Bounded square-ring search for biome location.
+     *
+     * <p>When a synthetic {@code TestHeightmapSupplier} is installed (without a
+     * {@code TestCoarseSupplier}), samples full-resolution {@link #getNoiseBiome}
+     * capped at {@code LOCATE_MAX_TILES}. On the real ONNX {@code WorldPipeline},
+     * never triggers uncached high-resolution 256x256 tile inference: uses already-cached
+     * tiles first and otherwise samples the cheap coarse pipeline stage (with
+     * {@code allowComputeCoarse == false} during stronghold ring placement so
+     * spawn chunk generation never stalls on out-of-range tiles).
      */
     private Pair<BlockPos, Holder<Biome>> locate(int cx, int cz, int[] ys, int radius, int interval,
-            Predicate<Holder<Biome>> predicate, Climate.Sampler sampler) {
+            Predicate<Holder<Biome>> predicate, Climate.Sampler sampler, boolean allowComputeCoarse) {
         int step = Math.max(4, interval);
-        int tileShift = Integer.numberOfTrailingZeros(TerrainDiffusionConfig.tileSize());
+        int tileSize = TerrainDiffusionConfig.tileSize();
+        int tileShift = Integer.numberOfTrailingZeros(tileSize);
+        int coarseStride = WorldPipeline.coarseTileStride();
+        boolean useHighResSupplier = LocalTerrainProvider.hasTestSupplier()
+                && !LocalTerrainProvider.hasTestCoarseSupplier();
+        ResolvedState state = useHighResSupplier ? null : ensureResolved();
         Set<Long> tiles = new HashSet<>();
+        Set<Long> coarseTiles = new HashSet<>();
 
         for (int r = 0; r <= radius; r += step) {
             long bestDist = Long.MAX_VALUE;
@@ -758,23 +791,74 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
                     }
                 }
                 int bx = cx + dx, bz = cz + dz;
-                long tileKey = (((long) (bx >> tileShift)) << 32) ^ ((bz >> tileShift) & 0xffffffffL);
-                if (!tiles.contains(tileKey)) {
-                    if (tiles.size() >= LOCATE_MAX_TILES)
-                        continue;
-                    tiles.add(tileKey);
-                }
-                for (int y : ys) {
-                    Holder<Biome> b = getNoiseBiome(QuartPos.fromBlock(bx), QuartPos.fromBlock(y),
-                            QuartPos.fromBlock(bz), sampler);
-                    if (b != null && predicate.test(b)) {
-                        long d = (long) dx * dx + (long) dz * dz + (long) (y - ys[0]) * (y - ys[0]);
-                        if (d < bestDist) {
-                            bestDist = d;
-                            bestPos = new BlockPos(bx, y, bz);
-                            bestBiome = b;
+                if (useHighResSupplier) {
+                    long tileKey = (((long) (bx >> tileShift)) << 32) ^ ((bz >> tileShift) & 0xffffffffL);
+                    if (!tiles.contains(tileKey)) {
+                        if (tiles.size() >= LOCATE_MAX_TILES)
+                            continue;
+                        tiles.add(tileKey);
+                    }
+                    for (int y : ys) {
+                        Holder<Biome> b = getNoiseBiome(QuartPos.fromBlock(bx), QuartPos.fromBlock(y),
+                                QuartPos.fromBlock(bz), sampler);
+                        if (b != null && predicate.test(b)) {
+                            long d = (long) dx * dx + (long) dz * dz + (long) (y - ys[0]) * (y - ys[0]);
+                            if (d < bestDist) {
+                                bestDist = d;
+                                bestPos = new BlockPos(bx, y, bz);
+                                bestBiome = b;
+                            }
+                            break;
                         }
-                        break;
+                    }
+                } else {
+                    int blockStartX = (bx >> tileShift) << tileShift;
+                    int blockStartZ = (bz >> tileShift) << tileShift;
+                    HeightmapData cachedData = LocalTerrainProvider.getCachedHeightmap(
+                            blockStartZ, blockStartX, blockStartZ + tileSize, blockStartX + tileSize);
+                    if (cachedData != null && cachedData.heightmap != null) {
+                        for (int y : ys) {
+                            Holder<Biome> b = classifyFromHeightmap(
+                                    state, cachedData, blockStartX, blockStartZ, bx, y, bz);
+                            if (b != null && predicate.test(b)) {
+                                long d = (long) dx * dx + (long) dz * dz + (long) (y - ys[0]) * (y - ys[0]);
+                                if (d < bestDist) {
+                                    bestDist = d;
+                                    bestPos = new BlockPos(bx, y, bz);
+                                    bestBiome = b;
+                                }
+                                break;
+                            }
+                        }
+                        continue;
+                    }
+
+                    int[] coarseCoords = LocalTerrainProvider.blockToCoarseCoords(bx, bz);
+                    long coarseTileKey = (((long) Math.floorDiv(coarseCoords[0], coarseStride)) << 32)
+                            ^ (Math.floorDiv(coarseCoords[1], coarseStride) & 0xffffffffL);
+                    if (allowComputeCoarse && !coarseTiles.contains(coarseTileKey)) {
+                        if (coarseTiles.size() >= LOCATE_MAX_COARSE_TILES)
+                            continue;
+                        coarseTiles.add(coarseTileKey);
+                    }
+
+                    CoarseSample sample = LocalTerrainProvider.sampleCoarseAtBlock(bx, bz, allowComputeCoarse);
+                    if (sample == null)
+                        continue;
+
+                    for (int y : ys) {
+                        Holder<Biome> b = classifyAtBlock(
+                                state, bx, y, bz, sample.elevMeters, (short) 1, 0.0f,
+                                sample.tempC, sample.precip, true);
+                        if (b != null && predicate.test(b)) {
+                            long d = (long) dx * dx + (long) dz * dz + (long) (y - ys[0]) * (y - ys[0]);
+                            if (d < bestDist) {
+                                bestDist = d;
+                                bestPos = new BlockPos(bx, y, bz);
+                                bestBiome = b;
+                            }
+                            break;
+                        }
                     }
                 }
             }

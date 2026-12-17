@@ -1,6 +1,7 @@
 package com.github.xandergos.terraindiffusionmc.infinitetensor;
 
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -14,6 +15,9 @@ public class MemoryTileStore {
 
     /** Window cache per tensor id: access-order LinkedHashMap for LRU. */
     private final Map<String, LinkedHashMap<List<Integer>, FloatTensor>> windowCaches = new HashMap<>();
+
+    /** Thread-safe mirror of cached window keys per tensor id for lock-free cache probes. */
+    private final Map<String, Set<List<Integer>>> concurrentCachedKeys = new ConcurrentHashMap<>();
 
     /** Tracked byte count per tensor id. */
     private final Map<String, long[]> cacheSizes = new HashMap<>();
@@ -85,6 +89,7 @@ public class MemoryTileStore {
         tensors.put(id, tensor);
         // access-order LinkedHashMap for LRU eviction
         windowCaches.put(id, new LinkedHashMap<>(16, 0.75f, true));
+        concurrentCachedKeys.put(id, ConcurrentHashMap.newKeySet());
         cacheSizes.put(id, new long[]{0L});
     }
 
@@ -104,6 +109,10 @@ public class MemoryTileStore {
         }
 
         cache.put(key, output);
+        Set<List<Integer>> keySet = concurrentCachedKeys.get(id);
+        if (keySet != null) {
+            keySet.add(key);
+        }
         size[0] += output.byteSize();
         totalComputedWindowCount.incrementAndGet();
     }
@@ -121,9 +130,13 @@ public class MemoryTileStore {
 
         // Keep at least one entry even if it exceeds the limit.
         Iterator<Map.Entry<List<Integer>, FloatTensor>> it = cache.entrySet().iterator();
+        Set<List<Integer>> keySet = concurrentCachedKeys.get(id);
         while (size[0] > limitBytes && cache.size() > 1 && it.hasNext()) {
             Map.Entry<List<Integer>, FloatTensor> entry = it.next();
             size[0] -= entry.getValue().byteSize();
+            if (keySet != null) {
+                keySet.remove(entry.getKey());
+            }
             it.remove();
         }
     }
@@ -139,11 +152,19 @@ public class MemoryTileStore {
         return cache != null && cache.containsKey(toKey(windowIndex));
     }
 
+    public boolean isWindowCachedThreadSafe(String id, int[] windowIndex) {
+        Set<List<Integer>> keySet = concurrentCachedKeys.get(id);
+        return keySet != null && keySet.contains(toKey(windowIndex));
+    }
+
     /** Remove all cached window outputs for every registered tensor. */
     public void clearAllCaches() {
         for (Map.Entry<String, LinkedHashMap<List<Integer>, FloatTensor>> e : windowCaches.entrySet()) {
             e.getValue().clear();
             cacheSizes.get(e.getKey())[0] = 0L;
+        }
+        for (Set<List<Integer>> keySet : concurrentCachedKeys.values()) {
+            keySet.clear();
         }
     }
 
@@ -151,6 +172,7 @@ public class MemoryTileStore {
     public void removeTensor(String id) {
         tensors.remove(id);
         windowCaches.remove(id);
+        concurrentCachedKeys.remove(id);
         cacheSizes.remove(id);
     }
 

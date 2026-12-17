@@ -84,11 +84,31 @@ public final class LocalTerrainProvider {
         return t;
     });
 
+    public static final class CoarseSample {
+        public final short elevMeters;
+        public final float tempC;
+        public final float precip;
+
+        public CoarseSample(short elevMeters, float tempC, float precip) {
+            this.elevMeters = elevMeters;
+            this.tempC = tempC;
+            this.precip = precip;
+        }
+    }
+
     public interface TestHeightmapSupplier {
         HeightmapData fetchHeightmap(int i1, int j1, int i2, int j2);
     }
 
+    public interface TestCoarseSupplier {
+        CoarseSample sampleCoarse(int ci, int cj, boolean allowCompute);
+    }
+
+    private static final int MAX_COARSE_CACHE_SIZE = 16384;
+    private static final Map<Long, CoarseSample> COARSE_CACHE = new ConcurrentHashMap<>();
+
     private static volatile TestHeightmapSupplier TEST_HEIGHTMAP_SUPPLIER;
+    private static volatile TestCoarseSupplier TEST_COARSE_SUPPLIER;
     private static volatile LocalTerrainProvider INSTANCE;
     private static long instanceSeed;
 
@@ -104,12 +124,32 @@ public final class LocalTerrainProvider {
         TEST_HEIGHTMAP_SUPPLIER = supplier;
         CACHE.clear();
         PENDING.clear();
+        COARSE_CACHE.clear();
     }
 
     public static void clearTestHeightmapSupplier() {
         TEST_HEIGHTMAP_SUPPLIER = null;
         CACHE.clear();
         PENDING.clear();
+        COARSE_CACHE.clear();
+    }
+
+    public static void setTestCoarseSupplier(TestCoarseSupplier supplier) {
+        TEST_COARSE_SUPPLIER = supplier;
+        COARSE_CACHE.clear();
+    }
+
+    public static void clearTestCoarseSupplier() {
+        TEST_COARSE_SUPPLIER = null;
+        COARSE_CACHE.clear();
+    }
+
+    public static boolean hasTestSupplier() {
+        return TEST_HEIGHTMAP_SUPPLIER != null;
+    }
+
+    public static boolean hasTestCoarseSupplier() {
+        return TEST_COARSE_SUPPLIER != null;
     }
 
     /**
@@ -121,6 +161,7 @@ public final class LocalTerrainProvider {
             instanceSeed = seed;
             CACHE.clear();
             PENDING.clear();
+            COARSE_CACHE.clear();
             return;
         }
         PipelineModels.awaitLoad();
@@ -135,6 +176,7 @@ public final class LocalTerrainProvider {
             instanceSeed = seed;
             CACHE.clear();
             PENDING.clear();
+            COARSE_CACHE.clear();
         }
     }
 
@@ -169,6 +211,7 @@ public final class LocalTerrainProvider {
     public static void clearCache() {
         CACHE.clear();
         PENDING.clear();
+        COARSE_CACHE.clear();
     }
 
     // =========================================================================
@@ -196,7 +239,17 @@ public final class LocalTerrainProvider {
      * @return FloatTensor with shape [7, ci1-ci0, cj1-cj0]
      */
     public static FloatTensor getPipelineCoarse(int ci0, int cj0, int ci1, int cj1) throws Exception {
-        return submitToInferenceThread(() -> getInstance().pipeline.getCoarseSlice(ci0, cj0, ci1, cj1));
+        return submitToInferenceThread(() -> {
+            WorldPipeline pipeline = getInstance().pipeline;
+            FloatTensor slice = pipeline.getCoarseSlice(ci0, cj0, ci1, cj1);
+            populateCoarseCache(slice, ci0, cj0, ci1, cj1);
+            if (!COARSE_CACHE.containsKey(coarseCacheKey(-32, -32))
+                    && pipeline.isCoarseRangeCached(-32, -32, 48, 48)) {
+                FloatTensor interior = pipeline.getCoarseSlice(-32, -32, 48, 48);
+                populateCoarseCache(interior, -32, -32, 48, 48);
+            }
+            return slice;
+        });
     }
 
     /**
@@ -210,6 +263,7 @@ public final class LocalTerrainProvider {
             instanceSeed = newSeed;
             CACHE.clear();
             PENDING.clear();
+            COARSE_CACHE.clear();
             return null;
         });
     }
@@ -223,6 +277,121 @@ public final class LocalTerrainProvider {
 
     private static <T> T submitToInferenceThread(Callable<T> task) throws Exception {
         return INFERENCE_EXECUTOR.submit(task).get();
+    }
+
+    /**
+     * Returns a cached full-resolution heightmap tile if already present, without
+     * triggering diffusion inference or model loading.
+     */
+    public static HeightmapData getCachedHeightmap(int i1, int j1, int i2, int j2) {
+        CacheEntry cached = CACHE.get(new CacheKey(i1, j1, i2, j2));
+        if (cached != null) {
+            cached.lastAccessed.set(CACHE_CLOCK.incrementAndGet());
+            return cached.data;
+        }
+        return null;
+    }
+
+    /**
+     * Converts block coordinates to coarse pixel indices {@code [ci, cj]}.
+     */
+    public static int[] blockToCoarseCoords(int blockX, int blockZ) {
+        int scale = WorldScaleManager.getCurrentScale();
+        int blocksPerCoarse = 32 * WorldPipelineModelConfig.latentCompression() * scale;
+        return new int[] {
+                Math.floorDiv(blockZ, blocksPerCoarse),
+                Math.floorDiv(blockX, blocksPerCoarse)
+        };
+    }
+
+    /**
+     * Samples coarse elevation and climate for {@code (blockX, blockZ)} without
+     * running the base or decoder diffusion models.
+     *
+     * <p>When {@code allowCompute} is false, only already-cached coarse data is
+     * read (never triggering ONNX inference or blocking on {@code INFERENCE_EXECUTOR}).
+     */
+    public static CoarseSample sampleCoarseAtBlock(int blockX, int blockZ, boolean allowCompute) {
+        int[] coarseCoords = blockToCoarseCoords(blockX, blockZ);
+        int ci = coarseCoords[0];
+        int cj = coarseCoords[1];
+        long key = coarseCacheKey(ci, cj);
+
+        CoarseSample cached = COARSE_CACHE.get(key);
+        if (cached != null) {
+            return cached;
+        }
+
+        TestCoarseSupplier testCoarse = TEST_COARSE_SUPPLIER;
+        if (testCoarse != null) {
+            CoarseSample sample = testCoarse.sampleCoarse(ci, cj, allowCompute);
+            if (sample != null) {
+                putCoarseCache(key, sample);
+            }
+            return sample;
+        }
+
+        LocalTerrainProvider provider = INSTANCE;
+        if (provider == null || provider.pipeline == null) {
+            return null;
+        }
+
+        if (!allowCompute && !provider.pipeline.isCoarseRangeCached(ci, cj, ci + 1, cj + 1)) {
+            return null;
+        }
+
+        try {
+            return submitToInferenceThread(() -> {
+                CoarseSample existing = COARSE_CACHE.get(key);
+                if (existing != null) {
+                    return existing;
+                }
+                if (!allowCompute && !provider.pipeline.isCoarseRangeCached(ci, cj, ci + 1, cj + 1)) {
+                    return null;
+                }
+                FloatTensor slice = provider.pipeline.getCoarseSlice(ci, cj, ci + 1, cj + 1);
+                populateCoarseCache(slice, ci, cj, ci + 1, cj + 1);
+                return COARSE_CACHE.get(key);
+            });
+        } catch (Exception e) {
+            LOG.warn("Coarse biome sample failed at coarse ({}, {}): {}", ci, cj, e.getMessage());
+            return null;
+        }
+    }
+
+    private static long coarseCacheKey(int ci, int cj) {
+        return (((long) ci) << 32) ^ (cj & 0xffffffffL);
+    }
+
+    private static void putCoarseCache(long key, CoarseSample sample) {
+        if (COARSE_CACHE.size() >= MAX_COARSE_CACHE_SIZE) {
+            COARSE_CACHE.clear();
+        }
+        COARSE_CACHE.put(key, sample);
+    }
+
+    private static void populateCoarseCache(FloatTensor slice, int ci0, int cj0, int ci1, int cj1) {
+        int h = ci1 - ci0;
+        int w = cj1 - cj0;
+        int plane = h * w;
+        if (slice == null || slice.data.length < 7 * plane) {
+            return;
+        }
+        for (int r = 0; r < h; r++) {
+            for (int c = 0; c < w; c++) {
+                int px = r * w + c;
+                float weight = slice.data[6 * plane + px];
+                if (weight <= 1e-6f) {
+                    continue;
+                }
+                float elevSqrt = slice.data[px] / weight;
+                float elevRaw = Math.signum(elevSqrt) * elevSqrt * elevSqrt;
+                short elevMeters = (short) Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, Math.round(elevRaw)));
+                float tempC = slice.data[2 * plane + px] / weight;
+                float precip = Math.max(0f, slice.data[4 * plane + px] / weight);
+                putCoarseCache(coarseCacheKey(ci0 + r, cj0 + c), new CoarseSample(elevMeters, tempC, precip));
+            }
+        }
     }
 
     /**
