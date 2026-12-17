@@ -152,6 +152,7 @@ public class DatapackCompatEvalTest {
     private static final long[] FEATURE_ROBUSTNESS_SEEDS = {7L, 1234567L};
     private static final int POWER_CHUNKS = 6;
     private static final int POWER_DRAWS_PER_CHUNK = 32;
+    private static final int POWER_SCAN_LIMIT = 60;
     private static final List<ResourceLocation> FEATURES_TO_TEST = List.of(
             ResourceLocation.withDefaultNamespace("trees_birch_and_oak"),
             ResourceLocation.withDefaultNamespace("trees_plains"),
@@ -1224,10 +1225,11 @@ public class DatapackCompatEvalTest {
             report.put(featId, stats);
             if (pf == null) continue;
             int chunksUsed = 0;
+            int scanned = 0;
             for (SurfaceCandidate candidate : candidates) {
-                if (chunksUsed >= POWER_CHUNKS) break;
+                if (chunksUsed >= POWER_CHUNKS || scanned >= POWER_SCAN_LIMIT) break;
                 if (!biomeListsFeature(candidate.biome(), pf)) continue;
-                chunksUsed++;
+                scanned++;
                 ChunkPos cp = candidate.pos();
                 ProtoChunk bare = new ProtoChunk(cp, UpgradeData.EMPTY, heightAccessor,
                         registries.registryOrThrow(Registries.BIOME), null);
@@ -1237,6 +1239,11 @@ public class DatapackCompatEvalTest {
                         level, new WorldOptions(12345L, false, false), null);
                 populateSurfaceChunk(generator, randomState, registries, heightAccessor, noStructures, bare);
                 Heightmap.primeHeightmaps(bare, FEATURE_HEIGHTMAPS);
+                if (featId.getPath().equals("disk_sand")
+                        && bare.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, 8, 8) >= generator.getSeaLevel()) {
+                    continue;
+                }
+                chunksUsed++;
                 PlacementContext ctx = new PlacementContext(level, generator, Optional.of(pf));
                 BlockPos origin = cp.getWorldPosition();
                 for (int draw = 0; draw < POWER_DRAWS_PER_CHUNK; draw++) {
@@ -1252,12 +1259,22 @@ public class DatapackCompatEvalTest {
                             modifier.getPositions(ctx, rnd, pos).forEach(next::add);
                         }
                         positions = next;
-                        stats[4 + stage]++;
+                        stats[4 + stage] += positions.size();
                         stage++;
                     }
+                    boolean detail = featId.getPath().equals("trees_plains") && draw < 3;
                     for (BlockPos pos : positions) {
+                        if (detail) {
+                            System.out.println("PLANTS_DRAW chunk=" + cp + " pos=" + pos
+                                    + " below=" + BuiltInRegistries.BLOCK.getKey(level.getBlockState(pos.below()).getBlock()).getPath()
+                                    + " at=" + BuiltInRegistries.BLOCK.getKey(level.getBlockState(pos).getBlock()).getPath()
+                                    + " oceanFloorY=" + bare.getHeight(Heightmap.Types.OCEAN_FLOOR, pos.getX() & 15, pos.getZ() & 15)
+                                    + " biome=" + level.getBiome(pos).unwrapKey().map(k -> k.location().getPath()).orElse("?"));
+                        }
                         try {
-                            if (pf.feature().value().place(level, generator, rnd, pos)) stats[0]++;
+                            boolean ok = pf.feature().value().place(level, generator, rnd, pos);
+                            if (ok) stats[0]++;
+                            if (detail) System.out.println("PLANTS_DRAW_RESULT pos=" + pos + " placed=" + ok);
                         } catch (Exception e) {
                             System.out.println("STAGE_ERR " + featId + " err=" + e);
                         }
