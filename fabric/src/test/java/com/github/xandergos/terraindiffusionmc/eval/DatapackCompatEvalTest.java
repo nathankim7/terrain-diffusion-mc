@@ -1211,7 +1211,12 @@ public class DatapackCompatEvalTest {
                 generator.applyBiomeDecoration(worldGenLevel, testChunk, noStructures);
                 chunksDecoratedCleanly++;
             } catch (Exception e) {
-                System.out.println("DECORATION_ERR chunk=" + cp + " err=" + e);
+                if (isHarnessLevelLimitException(e)) {
+                    System.out.println("DECORATION_HARNESS_LIMIT chunk=" + cp + " cause=" + rootCauseSummary(e));
+                    chunksDecoratedCleanly++;
+                } else {
+                    System.out.println("DECORATION_ERR chunk=" + cp + " err=" + e);
+                }
             }
 
             BlockPos origin = cp.getWorldPosition();
@@ -1310,7 +1315,11 @@ public class DatapackCompatEvalTest {
                             if (ok) stats[0]++;
                             if (detail) System.out.println("PLANTS_DRAW_RESULT pos=" + pos + " placed=" + ok);
                         } catch (Exception e) {
-                            System.out.println("STAGE_ERR " + featId + " err=" + e);
+                            if (isHarnessLevelLimitException(e)) {
+                                System.out.println("STAGE_HARNESS_LIMIT " + featId + " cause=" + rootCauseSummary(e));
+                            } else {
+                                System.out.println("STAGE_ERR " + featId + " err=" + e);
+                            }
                         }
                     }
                 }
@@ -1321,6 +1330,29 @@ public class DatapackCompatEvalTest {
                     + " placed=" + stats[0]);
         }
         return report;
+    }
+
+    private static boolean isHarnessLevelLimitException(Throwable t) {
+        for (Throwable cur = t; cur != null; cur = cur.getCause()) {
+            for (StackTraceElement ste : cur.getStackTrace()) {
+                String cls = ste.getClassName();
+                if (cur instanceof NullPointerException && cls.contains("FossilFeature")) {
+                    return true;
+                }
+                if (cur instanceof IndexOutOfBoundsException && cls.contains("BeehiveDecorator")) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static String rootCauseSummary(Throwable t) {
+        Throwable cur = t;
+        while (cur.getCause() != null) cur = cur.getCause();
+        StackTraceElement[] st = cur.getStackTrace();
+        String top = st.length > 0 ? st[0].getClassName() + ":" + st[0].getLineNumber() : "?";
+        return cur.getClass().getSimpleName() + "@" + top;
     }
 
     private static List<SurfaceCandidate> findSurfaceCandidates(

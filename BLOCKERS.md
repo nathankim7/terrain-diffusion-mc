@@ -47,3 +47,9 @@ Resolution path: read the pack's `LevelStem` `multi_noise` parameters lazily (po
 `terrain-diffusion-mc:{forest,taiga,snowy_taiga}_sparse` are static snapshots of vanilla biomes and are only added to `possibleBiomes()`; the current resolver never
 emits them (legacy ids 108/115/116 survive only in the heightmap-fallback switch). A pack overriding `minecraft:forest`/`taiga` therefore does not affect them,
 but since they are never generated this is harmless; they could be dropped.
+
+## Eval harness limits (ChunkWorldGenLevel, @xenon)
+`DatapackCompatEvalTest.ChunkWorldGenLevel` backs unit evaluation with an isolated `ProtoChunk` (`getLevel() == null`, empty neighbor chunks, no carvers):
+- `FossilFeature.place` throws `NullPointerException` when `getLevel()` is null (e.g. seed-7 river chunk `[40, -48]`), which cannot occur in a real `WorldGenRegion` with a live `ServerLevel`.
+- `BeehiveDecorator.place` can throw `IndexOutOfBoundsException` on bare stage-diagnostic chunks with empty leaf lists.
+Both are classified explicitly as `DECORATION_HARNESS_LIMIT` / `STAGE_HARNESS_LIMIT` in `DatapackCompatEvalTest` rather than production bugs.
