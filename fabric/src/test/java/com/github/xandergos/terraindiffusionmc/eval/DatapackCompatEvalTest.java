@@ -1240,10 +1240,38 @@ public class DatapackCompatEvalTest {
                 assertTrue(entry.getValue(), "Expected valid surface blocks for biome " + entry.getKey().location());
             }
 
-            // High-altitude precipitation guardrail (BiomeMixin): warm biome must rain even at Y=380
-            Biome plains = registries.registryOrThrow(Registries.BIOME).getOrThrow(Biomes.PLAINS);
-            assertEquals(Biome.Precipitation.RAIN, plains.getPrecipitationAt(new BlockPos(0, 380, 0)),
-                    "BiomeMixin must prevent high-altitude snow in warm biomes");
+            // High-altitude precipitation guardrail (BiomeMixin):
+            // windswept_hills (baseTemp=0.2) and meadow (baseTemp=0.5) drop below 0.15 at Y=380 in vanilla
+            // (so vanilla would return SNOW), whereas BiomeMixin forces RAIN; snowy_plains (baseTemp=0.0) stays SNOW.
+            Biome windsweptHills = registries.registryOrThrow(Registries.BIOME).getOrThrow(Biomes.WINDSWEPT_HILLS);
+            Biome meadow = registries.registryOrThrow(Registries.BIOME).getOrThrow(Biomes.MEADOW);
+            Biome snowyPlains = registries.registryOrThrow(Registries.BIOME).getOrThrow(Biomes.SNOWY_PLAINS);
+            assertEquals(Biome.Precipitation.RAIN, windsweptHills.getPrecipitationAt(new BlockPos(0, 380, 0)),
+                    "BiomeMixin must prevent high-altitude snow in windswept_hills");
+            assertEquals(Biome.Precipitation.RAIN, meadow.getPrecipitationAt(new BlockPos(0, 380, 0)),
+                    "BiomeMixin must prevent high-altitude snow in meadow");
+            assertEquals(Biome.Precipitation.SNOW, snowyPlains.getPrecipitationAt(new BlockPos(0, 380, 0)),
+                    "BiomeMixin must preserve snow in snowy_plains");
+
+            // Disjoint second-seed synthetic terrain robustness check (phase-shifted & varied climate)
+            LocalTerrainProvider.setTestHeightmapSupplier((i1, j1, i2, j2) ->
+                    syntheticTerrainTile(i1 + 1777, j1 - 1333, i2 + 1777, j2 - 1333));
+            Set<ResourceLocation> seed2Biomes = new HashSet<>();
+            for (int gx = -2048; gx < 2048; gx += 64) {
+                for (int gz = -2048; gz < 2048; gz += 64) {
+                    for (int y : new int[]{-32, 64, 140, 260}) {
+                        Holder<Biome> b = biomeSource.getNoiseBiome(
+                                QuartPos.fromBlock(gx), QuartPos.fromBlock(y), QuartPos.fromBlock(gz), randomState.sampler());
+                        if (b != null) b.unwrapKey().ifPresent(k -> seed2Biomes.add(k.location()));
+                    }
+                }
+            }
+            long seed2Vanilla = seed2Biomes.stream().filter(id -> "minecraft".equals(id.getNamespace())).count();
+            assertTrue(seed2Vanilla >= 50, "Expected >=50 vanilla biomes on disjoint seed, got " + seed2Vanilla);
+            assertTrue(seed2Biomes.contains(ResourceLocation.fromNamespaceAndPath("testpack", "alpine_tundra")));
+            assertTrue(seed2Biomes.contains(ResourceLocation.fromNamespaceAndPath("testpack", "redwood_forest")));
+            assertTrue(seed2Biomes.contains(ResourceLocation.fromNamespaceAndPath("testpack", "tropical_atoll")));
+            LocalTerrainProvider.setTestHeightmapSupplier(DatapackCompatEvalTest::syntheticTerrainTile);
         } finally {
             loaded.resourceManager.close();
         }
