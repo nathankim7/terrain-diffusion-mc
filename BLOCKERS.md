@@ -8,10 +8,14 @@ also keeps only 64 tiles in its LRU cache. The search is therefore a bounded squ
 instead of stalling the server. A true fix needs a cheap, low-resolution climate/biome pre-pass (coarse pipeline level) that does
 not run the full-resolution model.
 
-## Scale 6 height headroom (Lane 3)
-`HeightConverter.getMaxGeneratedYForScale(6)` = 10000 m / 5 m-per-block + 63 = 2063, but `terrain_diffusion_scale_6` only spans y=-64..1967
-(and the shared noise settings height is 2032). Real terrain (<= ~8850 m -> y 1833) fits, but the pipeline's 10 000 m clamp does not. Scales 1..5 fit
-their dimension_type height. Not fixed because it needs a dimension_type/noise_settings height change that must stay a multiple of 16 and coordinated with Lane 2.
+## Scale 6 height headroom (Lane 3, confirmed by @cobalt's run cefee8f2)
+`HeightConverter.getMaxGeneratedYForScale(6)` = 10000 m / 5 m-per-block + 63 = 2063, but `terrain_diffusion_scale_6` spans y=-64..1967.
+Extending it is **not possible on 1.21.1**: vanilla `DimensionType` rejects any `min_y + height > 2032` (max build Y 2031), so
+`height: 2144` fails to decode ("Failed to parse ... terrain_diffusion_scale_6.json", registry load aborts). The largest legal
+value at min_y=-64 is height 2096 (top y=2031), still below 2063 for >~9000 m clamped pipeline output. Real terrain (<= ~8850 m -> y 1833)
+fits. Guarded in `DatapackCompatEvalTest`: every `terrain_diffusion_scale_N` must satisfy `min_y + height <= 2032`, scales 1..5 must have
+non-negative headroom, and scale 6's (negative) headroom is reported as metric `scale6_height_headroom_blocks`. To cover the clamp, lower
+`MAX_PIPELINE_METERS` for scale 6 or clamp the converted height at the dimension top in the density function (a clamp, not a formula change).
 
 ## Surface rules are bound (Lane 2, from @cobalt) to the selected noise settings
 

@@ -340,6 +340,27 @@ public class DatapackCompatEvalTest {
         }
         System.out.println("SCALE_CHECK scales_ok=" + scalesOk + "/6");
 
+        // Vanilla 1.21.1 DimensionType hard cap: min_y + height <= 2032 (max build Y 2031).
+        final int vanillaDimensionTopCap = 2032;
+        int scale6HeadroomBlocks = 0;
+        for (int scale = 1; scale <= 6; scale++) {
+            DimensionType dt = dimTypeReg.get(ResourceLocation.fromNamespaceAndPath(
+                    "terrain-diffusion-mc", "terrain_diffusion_scale_" + scale));
+            assertNotNull(dt, "dimension type scale " + scale + " must be registered");
+            int top = dt.minY() + dt.height();
+            assertTrue(top <= vanillaDimensionTopCap,
+                    "scale " + scale + " dimension top " + top + " exceeds vanilla cap " + vanillaDimensionTopCap);
+            int maxGeneratedY = HeightConverter.getMaxGeneratedYForScale(scale);
+            int headroom = top - 1 - maxGeneratedY;
+            System.out.println("SCALE_HEADROOM scale=" + scale + " max_generated_y=" + maxGeneratedY
+                    + " dimension_top_exclusive=" + top + " headroom_blocks=" + headroom);
+            if (scale <= 5) {
+                assertTrue(headroom >= 0, "scale " + scale + " dimension type clips generated terrain by " + (-headroom));
+            } else {
+                scale6HeadroomBlocks = headroom; // documented blocker: negative, cannot be fixed within the vanilla cap
+            }
+        }
+
         // --- METRIC 2: Surface Rules & Placed/Configured Feature Compatibility ---
         // Real ChunkGenerator.applyBiomeDecoration + PlacedFeature.placeWithBiomeCheck on surface chunks.
         // A feature passes if some chunk whose surface biome lists it places it on one of DRAWS_PER_CHUNK draws.
@@ -586,6 +607,7 @@ public class DatapackCompatEvalTest {
         Map<String, Object> metrics = new LinkedHashMap<>();
         metrics.put("overall_compat_score", round4(overallScore));
         metrics.put("scales_ok", scalesOk);
+        metrics.put("scale6_height_headroom_blocks", scale6HeadroomBlocks);
         metrics.put("surface_checks", surfaceChecks);
         metrics.put("surface_score", surfaceChecks == 0 ? 0.0 : round4((double) surfacePassed / surfaceChecks));
         metrics.put("biome_score", round4(biomeScore));
