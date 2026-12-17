@@ -81,6 +81,7 @@ import net.minecraft.world.level.dimension.DimensionType;
 import net.minecraft.world.level.dimension.LevelStem;
 import net.minecraft.world.level.entity.EntityTypeTest;
 import net.minecraft.world.level.gameevent.GameEvent;
+import net.minecraft.world.level.levelgen.DensityFunction;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
 import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
@@ -193,6 +194,48 @@ public class DatapackCompatEvalTest {
     @AfterEach
     void cleanupTestProvider() {
         LocalTerrainProvider.clearTestHeightmapSupplier();
+    }
+
+    @Test
+    void scale6DensityClampAppliesToComputeAndFillArray() {
+        LocalTerrainProvider.setTestHeightmapSupplier((i1, j1, i2, j2) -> {
+            int height = i2 - i1;
+            int width = j2 - j1;
+            short[][] heights = new short[height][width];
+            short[][] biomeIds = new short[height][width];
+            for (short[] row : heights) {
+                Arrays.fill(row, (short) 10_000);
+            }
+            return new HeightmapData(heights, biomeIds, width, height);
+        });
+        WorldScaleManager.setScaleForTesting(6);
+        try {
+            TerrainDiffusionDensityFunction density = new TerrainDiffusionDensityFunction();
+            assertEquals(1.0, density.compute(new FixedDensityContext(0, 2031, 0)), 0.0,
+                    "The last legal scale-6 block should have positive density");
+            assertEquals(0.0, density.compute(new FixedDensityContext(0, 2032, 0)), 0.0,
+                    "Density should be zero at the exclusive scale-6 top");
+
+            double[] values = new double[2];
+            DensityFunction.ContextProvider contexts = new DensityFunction.ContextProvider() {
+                @Override
+                public DensityFunction.FunctionContext forIndex(int index) {
+                    return new FixedDensityContext(0, index == 0 ? 2031 : 2032, 0);
+                }
+
+                @Override
+                public void fillAllDirectly(double[] out, DensityFunction function) {
+                    for (int i = 0; i < out.length; i++) {
+                        out[i] = function.compute(forIndex(i));
+                    }
+                }
+            };
+            density.fillArray(values, contexts);
+            assertArrayEquals(new double[]{1.0, 0.0}, values,
+                    "fillArray must apply the same scale-6 cap as compute");
+        } finally {
+            WorldScaleManager.setScaleForTesting(WorldScaleManager.DEFAULT_SCALE);
+        }
     }
 
     @Test
@@ -1111,6 +1154,9 @@ public class DatapackCompatEvalTest {
     }
 
     private record LoadedPacks(RegistryAccess.Frozen registries, CloseableResourceManager resourceManager) {}
+
+    private record FixedDensityContext(int blockX, int blockY, int blockZ)
+            implements DensityFunction.FunctionContext {}
 
     private record SurfaceCandidate(ChunkPos pos, Holder<Biome> biome, int floorY) {}
 
