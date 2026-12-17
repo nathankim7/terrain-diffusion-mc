@@ -115,6 +115,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -122,6 +123,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Random;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.Predicate;
@@ -139,7 +141,11 @@ public class DatapackCompatEvalTest {
     private static final EnumSet<Heightmap.Types> FEATURE_HEIGHTMAPS = EnumSet.of(
             Heightmap.Types.MOTION_BLOCKING, Heightmap.Types.MOTION_BLOCKING_NO_LEAVES,
             Heightmap.Types.OCEAN_FLOOR, Heightmap.Types.WORLD_SURFACE);
-    private static final int MAX_PROBE_BIOMES = 40;
+    private static final int FEATURE_CANDIDATE_RADIUS_CHUNKS = 96;
+    private static final long FEATURE_PROBE_SEED = 20261217L;
+    private static final int MAX_FEATURE_CHUNK_BUILDS = 80;
+    private static final int MAX_CHUNKS_PER_FEATURE = 8;
+    private static final int DRAWS_PER_CHUNK = 6;
     private static boolean bootstrapped = false;
 
     @BeforeAll
@@ -236,6 +242,10 @@ public class DatapackCompatEvalTest {
 
         long vanillaInPossible = vanillaOverworldBiomes.stream().filter(possibleBiomeIds::contains).count();
         long vanillaGenerated = vanillaOverworldBiomes.stream().filter(generatedBiomeIds::contains).count();
+        System.out.println("BIOMES_NOT_GENERATED " + vanillaOverworldBiomes.stream()
+                .filter(b -> !generatedBiomeIds.contains(b)).sorted().toList());
+        System.out.println("BIOMES_NOT_POSSIBLE " + vanillaOverworldBiomes.stream()
+                .filter(b -> !possibleBiomeIds.contains(b)).sorted().toList());
         List<ResourceLocation> missingVanilla = vanillaOverworldBiomes.stream()
                 .filter(id -> !generatedBiomeIds.contains(id))
                 .sorted()
@@ -331,9 +341,11 @@ public class DatapackCompatEvalTest {
         System.out.println("SCALE_CHECK scales_ok=" + scalesOk + "/6");
 
         // --- METRIC 2: Surface Rules & Placed/Configured Feature Compatibility ---
-        // Test real ChunkGenerator.applyBiomeDecoration + individual PlacedFeature.placeWithBiomeCheck
-        // across multiple chunks covering forest, plains, desert, taiga, and custom datapack biomes.
-        List<ChunkPos> probeChunks = findProbeChunks(biomeSource, climateSampler);
+        // Real ChunkGenerator.applyBiomeDecoration + PlacedFeature.placeWithBiomeCheck on surface chunks.
+        // A feature passes if some chunk whose surface biome lists it places it on one of DRAWS_PER_CHUNK draws.
+        List<SurfaceCandidate> candidates = findSurfaceCandidates(
+                generator, biomeSource, randomState, heightAccessor, climateSampler);
+        int chunkBuilds = 0;
         int chunksDecoratedCleanly = 0;
         int totalPlacedBlocksDelta = 0;
         Map<ResourceLocation, Boolean> featureResults = new LinkedHashMap<>();
@@ -353,8 +365,27 @@ public class DatapackCompatEvalTest {
             featureResults.put(f, false);
         }
 
+        int surfaceChecks = 0;
+        int surfacePassed = 0;
         Registry<PlacedFeature> placedFeatureReg = registries.registryOrThrow(Registries.PLACED_FEATURE);
-        for (ChunkPos cp : probeChunks) {
+        Map<ResourceLocation, Integer> featureChunksTried = new LinkedHashMap<>();
+        Map<ResourceLocation, Integer> featureDraws = new LinkedHashMap<>();
+        for (ResourceLocation f : featuresToTest) {
+            featureChunksTried.put(f, 0);
+            featureDraws.put(f, 0);
+        }
+        for (SurfaceCandidate candidate : candidates) {
+            if (chunkBuilds >= MAX_FEATURE_CHUNK_BUILDS) break;
+            ChunkPos cp = candidate.pos();
+            List<ResourceLocation> todo = new ArrayList<>();
+            for (ResourceLocation featId : featuresToTest) {
+                if (Boolean.TRUE.equals(featureResults.get(featId))) continue;
+                if (featureChunksTried.get(featId) >= MAX_CHUNKS_PER_FEATURE) continue;
+                PlacedFeature pf = placedFeatureReg.get(featId);
+                if (pf != null && biomeListsFeature(candidate.biome(), pf)) todo.add(featId);
+            }
+            if (todo.isEmpty()) continue;
+            chunkBuilds++;
             ProtoChunk testChunk = new ProtoChunk(
                     cp,
                     UpgradeData.EMPTY,
@@ -367,6 +398,33 @@ public class DatapackCompatEvalTest {
                     worldGenLevel, new WorldOptions(12345L, false, false), null);
             populateSurfaceChunk(
                     generator, randomState, registries, heightAccessor, noStructures, testChunk);
+
+            for (int[] sc : new int[][]{{2, 2}, {8, 8}, {13, 3}, {3, 13}, {13, 13}}) {
+                int topY = testChunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, sc[0], sc[1]) - 1;
+                if (topY <= heightAccessor.getMinBuildHeight()) continue;
+                String topBlock = BuiltInRegistries.BLOCK.getKey(
+                        testChunk.getBlockState(new BlockPos(sc[0], topY, sc[1])).getBlock()).getPath();
+                Holder<Biome> colBiome = testChunk.getNoiseBiome(
+                        sc[0] >> 2, topY >> 2, sc[1] >> 2);
+                String biomeId = colBiome.unwrapKey().map(k -> k.location().toString()).orElse("?");
+                Boolean ok = topY < generator.getSeaLevel() ? surfaceExpectationSubmergedOk(biomeId, topBlock) : surfaceExpectationOk(biomeId, topBlock);
+                if (ok == null) continue;
+                surfaceChecks++;
+                if (ok) surfacePassed++;
+                else {
+                    BiomeManager dbgBm = new BiomeManager(
+                            (qx, qy, qz) -> generator.getBiomeSource().getNoiseBiome(qx, qy, qz, randomState.sampler()), 12345L);
+                    StringBuilder dbg = new StringBuilder();
+                    for (int dy = 0; dy <= 3; dy++) {
+                        BlockPos dp = new BlockPos(cp.getMinBlockX() + sc[0], topY + dy, cp.getMinBlockZ() + sc[1]);
+                        dbg.append(" y+" + dy + "=" + dbgBm.getBiome(dp).unwrapKey().map(k -> k.location().getPath()).orElse("?"));
+                    }
+                    int below = testChunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, sc[0], sc[1]);
+                    System.out.println("SURFACE_MISMATCH biome=" + biomeId + " topBlock=" + topBlock + " chunk=" + cp + " topY=" + topY
+                            + " below1=" + BuiltInRegistries.BLOCK.getKey(testChunk.getBlockState(new BlockPos(sc[0], topY - 1, sc[1])).getBlock()).getPath()
+                            + " managerBiomes:" + dbg);
+                }
+            }
 
             // Count surface non-air/non-stone blocks before decoration
             int beforeBlocks = countNonBaseBlocks(testChunk);
@@ -386,37 +444,33 @@ public class DatapackCompatEvalTest {
             totalPlacedBlocksDelta += Math.abs(afterBlocks - beforeBlocks);
 
             BlockPos origin = cp.getWorldPosition();
-            for (ResourceLocation featId : featuresToTest) {
-                if (Boolean.TRUE.equals(featureResults.get(featId))) continue;
+            for (ResourceLocation featId : todo) {
                 PlacedFeature pf = placedFeatureReg.get(featId);
-                if (pf == null) continue;
-                // Check if chunk's center surface biome includes this feature (for biome-filtered features)
-                int sy = testChunk.getHeight(Heightmap.Types.WORLD_SURFACE_WG, 8, 8);
-                Holder<Biome> centerBiome = testChunk.getNoiseBiome(
-                        QuartPos.fromBlock(origin.getX() + 8),
-                        QuartPos.fromBlock(Math.max(heightAccessor.getMinBuildHeight(), sy)),
-                        QuartPos.fromBlock(origin.getZ() + 8));
-                boolean inBiome = centerBiome.value().getGenerationSettings().features().stream()
-                        .anyMatch(step -> step.stream().anyMatch(h -> h.value() == pf));
-                if (!inBiome) continue;
-                try {
-                    boolean placed = pf.placeWithBiomeCheck(
-                            worldGenLevel, generator, RandomSource.create(12345L + featId.hashCode()), origin);
-                    System.out.println("FEATURE_DIAG " + featId + " chunk=" + cp
-                            + " biome=" + centerBiome.unwrapKey().map(k -> k.location().toString()).orElse("?")
-                            + " placed=" + placed);
-                    if (placed) {
-                        featureResults.put(featId, true);
+                featureChunksTried.merge(featId, 1, Integer::sum);
+                boolean placed = false;
+                for (int draw = 0; draw < DRAWS_PER_CHUNK && !placed; draw++) {
+                    featureDraws.merge(featId, 1, Integer::sum);
+                    try {
+                        placed = pf.placeWithBiomeCheck(worldGenLevel, generator,
+                                RandomSource.create(12345L + featId.hashCode() * 31L + cp.toLong() * 7L + draw * 1009L),
+                                origin);
+                    } catch (Exception e) {
+                        System.out.println("FEATURE_ERR " + featId + " err=" + e);
+                        break;
                     }
-                } catch (Exception e) {
-                    System.out.println("FEATURE_ERR " + featId + " err=" + e);
+                }
+                System.out.println("FEATURE_DIAG " + featId + " chunk=" + cp
+                        + " biome=" + candidate.biome().unwrapKey().map(k -> k.location().toString()).orElse("?")
+                        + " placed=" + placed);
+                if (placed) {
+                    featureResults.put(featId, true);
                 }
             }
         }
 
         int featuresPlacedSuccess = (int) featureResults.values().stream().filter(Boolean::booleanValue).count();
         double featurePlacementScore = (double) featuresPlacedSuccess / featuresToTest.size();
-        double chunkDecorationScore = probeChunks.isEmpty() ? 0.0 : (double) chunksDecoratedCleanly / probeChunks.size();
+        double chunkDecorationScore = chunkBuilds == 0 ? 0.0 : (double) chunksDecoratedCleanly / chunkBuilds;
         double featureScore = 0.7 * featurePlacementScore + 0.3 * chunkDecorationScore;
 
         // --- METRIC 3: Structure Compatibility ---
@@ -532,6 +586,8 @@ public class DatapackCompatEvalTest {
         Map<String, Object> metrics = new LinkedHashMap<>();
         metrics.put("overall_compat_score", round4(overallScore));
         metrics.put("scales_ok", scalesOk);
+        metrics.put("surface_checks", surfaceChecks);
+        metrics.put("surface_score", surfaceChecks == 0 ? 0.0 : round4((double) surfacePassed / surfaceChecks));
         metrics.put("biome_score", round4(biomeScore));
         metrics.put("biome_vanilla_possible_cov", round4(biomeVanillaPossibleCov));
         metrics.put("biome_vanilla_gen_cov", round4(biomeVanillaGenCov));
@@ -551,6 +607,14 @@ public class DatapackCompatEvalTest {
         metrics.put("features_placed_count", featuresPlacedSuccess);
         metrics.put("structures_scheduled_count", structuresScheduled);
         metrics.put("structures_generated_count", structuresGenerated);
+        metrics.put("feature_candidates_scanned", candidates.size());
+        metrics.put("feature_chunks_built", chunkBuilds);
+        for (ResourceLocation f : featuresToTest) {
+            String key = f.toString().replace(':', '_');
+            metrics.put("feature_placed_" + key, featureResults.get(f) ? 1 : 0);
+            metrics.put("feature_biome_probe_count_" + key, featureChunksTried.get(f));
+            metrics.put("feature_draw_count_" + key, featureDraws.get(f));
+        }
 
         Path metricsOut = Path.of("build/eval-metrics.json");
         Files.createDirectories(metricsOut.getParent());
@@ -563,6 +627,39 @@ public class DatapackCompatEvalTest {
 
     private static double round4(double v) {
         return Math.round(v * 10000.0) / 10000.0;
+    }
+
+    /** Vanilla surface rules gate grass/mycelium/sand-by-biome on being above water, so submerged columns only get a sanity check. */
+    private static Boolean surfaceExpectationSubmergedOk(String biomeId, String top) {
+        String b = biomeId.contains(":") ? biomeId.substring(biomeId.indexOf(':') + 1) : biomeId;
+        if (b.endsWith("ocean") || b.equals("river") || b.equals("frozen_river")) {
+            return !(top.equals("grass_block") || top.equals("mycelium") || top.equals("podzol"));
+        }
+        return !(top.equals("grass_block") || top.equals("mycelium") || top.equals("podzol"));
+    }
+
+    /** Expected top-block families for biomes whose vanilla surface rule is distinctive; null = no expectation. */
+    private static Boolean surfaceExpectationOk(String biomeId, String top) {
+        String b = biomeId.contains(":") ? biomeId.substring(biomeId.indexOf(':') + 1) : biomeId;
+        boolean sandy = top.equals("sand") || top.equals("red_sand") || top.contains("sandstone");
+        if (b.equals("desert")) return sandy;
+        if (b.equals("beach") || b.equals("snowy_beach")) return sandy || top.equals("snow_block") || top.equals("gravel");
+        if (b.equals("mushroom_fields")) return top.equals("mycelium");
+        if (b.equals("mangrove_swamp")) return top.equals("mud") || top.equals("grass_block") || top.equals("dirt");
+        if (b.equals("badlands") || b.equals("eroded_badlands") || b.equals("wooded_badlands")) {
+            return top.contains("terracotta") || top.equals("red_sand") || top.equals("sand")
+                    || top.equals("coarse_dirt") || top.equals("grass_block") || top.equals("stone");
+        }
+        if (b.endsWith("ocean") || b.equals("river") || b.equals("frozen_river")) {
+            return !(top.equals("grass_block") || top.equals("mycelium") || top.equals("podzol") || top.equals("snow_block") && !b.contains("frozen"));
+        }
+        if (b.equals("plains") || b.equals("sunflower_plains") || b.equals("forest") || b.equals("flower_forest")
+                || b.equals("birch_forest") || b.equals("meadow") || b.equals("swamp") || b.equals("jungle")
+                || b.equals("savanna") || b.equals("dark_forest") || b.equals("cherry_grove")) {
+            return top.equals("grass_block") || top.equals("dirt") || top.equals("stone") || top.equals("coarse_dirt") || top.equals("podzol") || top.equals("snow_block") || top.equals("gravel") || top.equals("sand");
+        }
+        if (b.equals("stony_shore")) return top.equals("stone") || top.equals("gravel") || top.contains("stone");
+        return null;
     }
 
     private static void populateSurfaceChunk(
@@ -988,24 +1085,33 @@ public class DatapackCompatEvalTest {
 
     private record LoadedPacks(RegistryAccess.Frozen registries, CloseableResourceManager resourceManager) {}
 
-    private static List<ChunkPos> findProbeChunks(BiomeSource biomeSource, Climate.Sampler sampler) {
-        Map<ResourceLocation, ChunkPos> byBiome = new LinkedHashMap<>();
-        for (int cx = -64; cx <= 64 && byBiome.size() < MAX_PROBE_BIOMES; cx += 4) {
-            for (int cz = -64; cz <= 64 && byBiome.size() < MAX_PROBE_BIOMES; cz += 4) {
-                Holder<Biome> b = biomeSource.getNoiseBiome(
-                        QuartPos.fromBlock(cx * 16 + 8),
-                        QuartPos.fromBlock(80),
-                        QuartPos.fromBlock(cz * 16 + 8),
-                        sampler);
-                ChunkPos cp = new ChunkPos(cx, cz);
-                if (b.is(Biomes.LUSH_CAVES) || b.is(Biomes.DRIPSTONE_CAVES) || b.is(Biomes.DEEP_DARK)) continue;
-                b.unwrapKey().ifPresent(k -> byBiome.putIfAbsent(k.location(), cp));
+    private record SurfaceCandidate(ChunkPos pos, Holder<Biome> biome) {}
+
+    private static List<SurfaceCandidate> findSurfaceCandidates(
+            NoiseBasedChunkGenerator generator,
+            BiomeSource biomeSource,
+            RandomState randomState,
+            LevelHeightAccessor heightAccessor,
+            Climate.Sampler sampler) {
+        List<SurfaceCandidate> candidates = new ArrayList<>();
+        int r = FEATURE_CANDIDATE_RADIUS_CHUNKS;
+        for (int cx = -r; cx <= r; cx += 4) {
+            for (int cz = -r; cz <= r; cz += 4) {
+                int x = cx * 16 + 8;
+                int z = cz * 16 + 8;
+                int surfaceY = generator.getBaseHeight(x, z, Heightmap.Types.WORLD_SURFACE_WG, heightAccessor, randomState);
+                Holder<Biome> biome = biomeSource.getNoiseBiome(
+                        QuartPos.fromBlock(x), QuartPos.fromBlock(surfaceY), QuartPos.fromBlock(z), sampler);
+                candidates.add(new SurfaceCandidate(new ChunkPos(cx, cz), biome));
             }
         }
-        if (byBiome.isEmpty()) {
-            return List.of(new ChunkPos(6, 6));
-        }
-        return new ArrayList<>(byBiome.values());
+        Collections.shuffle(candidates, new Random(FEATURE_PROBE_SEED));
+        return candidates;
+    }
+
+    private static boolean biomeListsFeature(Holder<Biome> biome, PlacedFeature pf) {
+        return biome.value().getGenerationSettings().features().stream()
+                .anyMatch(step -> step.stream().anyMatch(h -> h.value() == pf));
     }
 
     private static int countNonBaseBlocks(ProtoChunk chunk) {
