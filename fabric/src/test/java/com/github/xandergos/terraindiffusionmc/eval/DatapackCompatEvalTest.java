@@ -222,6 +222,13 @@ public class DatapackCompatEvalTest {
                 public DensityFunction.FunctionContext forIndex(int index) {
                     return new FixedDensityContext(0, index == 0 ? 2031 : 2032, 0);
                 }
+
+                @Override
+                public void fillAllDirectly(double[] out, DensityFunction function) {
+                    for (int i = 0; i < out.length; i++) {
+                        out[i] = function.compute(forIndex(i));
+                    }
+                }
             };
             density.fillArray(values, contexts);
             assertArrayEquals(new double[]{1.0, 0.0}, values,
