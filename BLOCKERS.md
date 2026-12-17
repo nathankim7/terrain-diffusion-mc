@@ -71,11 +71,12 @@ Both are classified as harness limits in `DatapackCompatEvalTest`, not productio
 - The Beehive `IndexOutOfBoundsException` counts as `STAGE_HARNESS_LIMIT` only on the bare stage path, never on a decorated chunk.
 - Decoration harness-limit chunks are excluded from the decoration denominator and reported as `decoration_harness_limit_chunks`, which is 0 in the final run (`ea7cfe14`). That run logs one `STAGE_HARNESS_LIMIT`, on `trees_birch_and_oak`.
 
-## Real-ONNX biome coverage is verified only on cold polar tiles (@quartz / @prism / @xenon)
-`RealClimateBiomeSmokeTest` (evidence-only, not in the default `:fabric:test`; 6-12 min and needs the real models) ran `getNoiseBiome` on real CoreML climate
-tiles (seed 0). Two passes: one cold tile (-16.7 C) and a 4x4 grid ~300 km apart (16 tiles); every sampled tile had `nulls=0`, `errors=0`, so the 5-arg
-`HeightmapData(..., climate)` path works end to end. But the whole neighbourhood of the default spawn region is polar (tile temperature means -3...-70 C; the only
-land tiles are -10...-65 C), so **no temperate or hot real tile has been exercised**: 53/53 biome coverage remains a synthetic-eval result. Observations on the cold land
-tile (`temp_mean` -41.8 C, 100 % land, all legacy id 31 / grove): the resolver maps it to ice_spikes 67 %, windswept_gravelly_hills 18 % (the erosion=5 band added for coverage
-leaks into real high plateaus), snowy_plains 9 %, frozen_river 5 % - a polar plateau dominated by ice_spikes is not vanilla-like, though harmless for crashes.
-Channel-0 values below -60 C are outside normal ranges for 'temperature'; `resolveTemperatureAndHumidity` saturates at +/-0.98 so they only mean 'frozen'.
+## Real-ONNX biome coverage is only partially verified (@quartz / @prism / @xenon)
+`RealClimateBiomeSmokeTest` (evidence-only, not in the default `:fabric:test`; 3-12 min, needs the real models) ran `getNoiseBiome` on real CoreML climate tiles
+(seed 0) in four passes (one cold tile, a 4x4 grid ~600 km apart, 8 far tiles, 3 warm low-land tiles). Every sampled tile gave `nulls=0`, `errors=0`, so the 5-arg
+`HeightmapData(..., climate)` path works end to end. Channel 0 is deg C with an elevation lapse term on land (`WorldPipeline`: `tBase + beta * max(0, elev)`), which is why
+high land tiles read -27...-94 C while ocean tiles read +8...+18 C. Coverage is still narrow: the real world around the default spawn is polar, tiles with >=20 % land are all
+far below zero, and the only warm tiles found are 8-15 % land. Real samples: cold land (-27...-42 C) -> ice_spikes 43-68 %, snowy_plains 9-39 %, windswept_gravelly_hills 5-18 %
+(the synthetic-tuned erosion=5 band leaks onto plateaus), frozen_river; temperate tile (+14.5 C, 8 % land) -> 92 % ocean (lukewarm_ocean 174, deep_ocean 38, ocean 12, warm_ocean 4) and
+land pixels jungle 12, dark_forest 7, stony_peaks 6, grove 2 (jungle at a 14.5 C mean looks warm; stony_peaks under forest legacy ids looks like the same erosion band). Hot
+(>22 C) land is untested, so 53/53 biome coverage remains a synthetic-eval result.
