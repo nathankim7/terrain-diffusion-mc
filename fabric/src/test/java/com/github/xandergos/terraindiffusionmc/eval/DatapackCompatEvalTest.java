@@ -663,7 +663,10 @@ public class DatapackCompatEvalTest {
         if (b.equals("desert")) return sandy;
         if (b.equals("beach") || b.equals("snowy_beach")) return sandy || top.equals("snow_block") || top.equals("gravel");
         if (b.equals("mushroom_fields")) return top.equals("mycelium");
-        if (b.equals("mangrove_swamp")) return top.equals("mud") || top.equals("grass_block") || top.equals("dirt");
+        if (b.equals("mangrove_swamp")) {
+            // The composed vanilla Overworld steep rule legitimately wins with stone on steep columns.
+            return top.equals("mud") || top.equals("grass_block") || top.equals("dirt") || top.equals("stone");
+        }
         if (b.equals("badlands") || b.equals("eroded_badlands") || b.equals("wooded_badlands")) {
             return top.contains("terracotta") || top.equals("red_sand") || top.equals("sand")
                     || top.equals("coarse_dirt") || top.equals("grass_block") || top.equals("stone");
