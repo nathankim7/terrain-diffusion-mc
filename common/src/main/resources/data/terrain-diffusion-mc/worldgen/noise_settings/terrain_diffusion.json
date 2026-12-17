@@ -151,7 +151,11 @@
                     "type": "minecraft:condition",
                     "if_true": {
                       "type": "minecraft:biome",
-                      "biome_is": ["minecraft:desert", "minecraft:beach", "minecraft:snowy_beach"]
+                      "biome_is": [
+                        "minecraft:desert",
+                        "minecraft:beach",
+                        "minecraft:snowy_beach"
+                      ]
                     },
                     "then_run": {
                       "type": "minecraft:block",
@@ -162,7 +166,10 @@
                     "type": "minecraft:condition",
                     "if_true": {
                       "type": "minecraft:biome",
-                      "biome_is": ["minecraft:badlands", "minecraft:eroded_badlands"]
+                      "biome_is": [
+                        "minecraft:badlands",
+                        "minecraft:eroded_badlands"
+                      ]
                     },
                     "then_run": {
                       "type": "minecraft:block",
@@ -202,7 +209,10 @@
                     "type": "minecraft:condition",
                     "if_true": {
                       "type": "minecraft:biome",
-                      "biome_is": ["minecraft:old_growth_pine_taiga", "minecraft:old_growth_spruce_taiga"]
+                      "biome_is": [
+                        "minecraft:old_growth_pine_taiga",
+                        "minecraft:old_growth_spruce_taiga"
+                      ]
                     },
                     "then_run": {
                       "type": "minecraft:block",
@@ -213,7 +223,10 @@
                     "type": "minecraft:condition",
                     "if_true": {
                       "type": "minecraft:biome",
-                      "biome_is": ["minecraft:snowy_slopes", "minecraft:frozen_peaks"]
+                      "biome_is": [
+                        "minecraft:snowy_slopes",
+                        "minecraft:frozen_peaks"
+                      ]
                     },
                     "then_run": {
                       "type": "minecraft:block",
@@ -318,7 +331,11 @@
                     "type": "minecraft:condition",
                     "if_true": {
                       "type": "minecraft:biome",
-                      "biome_is": ["minecraft:desert", "minecraft:beach", "minecraft:snowy_beach"]
+                      "biome_is": [
+                        "minecraft:desert",
+                        "minecraft:beach",
+                        "minecraft:snowy_beach"
+                      ]
                     },
                     "then_run": {
                       "type": "minecraft:block",
@@ -329,7 +346,11 @@
                     "type": "minecraft:condition",
                     "if_true": {
                       "type": "minecraft:biome",
-                      "biome_is": ["minecraft:badlands", "minecraft:eroded_badlands", "minecraft:wooded_badlands"]
+                      "biome_is": [
+                        "minecraft:badlands",
+                        "minecraft:eroded_badlands",
+                        "minecraft:wooded_badlands"
+                      ]
                     },
                     "then_run": {
                       "type": "minecraft:bandlands"
@@ -369,7 +390,11 @@
                     "type": "minecraft:condition",
                     "if_true": {
                       "type": "minecraft:biome",
-                      "biome_is": ["minecraft:warm_ocean", "minecraft:lukewarm_ocean", "minecraft:deep_lukewarm_ocean"]
+                      "biome_is": [
+                        "minecraft:warm_ocean",
+                        "minecraft:lukewarm_ocean",
+                        "minecraft:deep_lukewarm_ocean"
+                      ]
                     },
                     "then_run": {
                       "type": "minecraft:block",

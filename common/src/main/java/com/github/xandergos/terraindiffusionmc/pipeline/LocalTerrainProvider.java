@@ -19,7 +19,8 @@ import java.util.concurrent.atomic.AtomicLong;
 /**
  * Provides terrain heightmap and biome data from the local WorldPipeline.
  *
- * <p>When scale=1 the pipeline is sampled at native model resolution directly.
+ * <p>
+ * When scale=1 the pipeline is sampled at native model resolution directly.
  * When scale>1 the pipeline is sampled at native resolution and the result is
  * bilinearly upsampled, giving 1 block = nativeResolution/scale.
  */
@@ -28,8 +29,8 @@ public final class LocalTerrainProvider {
 
     private static final float NATIVE_RESOLUTION = WorldPipelineModelConfig.nativeResolution();
 
-    private static final FastNoiseLite ELEV_NOISE_COARSE = makeFnl(99999, 1f/24f, 3, 2f, 0.5f);
-    private static final FastNoiseLite ELEV_NOISE_FINE   = makeFnl(88888, 1f/6f,  2, 2f, 0.6f);
+    private static final FastNoiseLite ELEV_NOISE_COARSE = makeFnl(99999, 1f / 24f, 3, 2f, 0.5f);
+    private static final FastNoiseLite ELEV_NOISE_FINE = makeFnl(88888, 1f / 6f, 2, 2f, 0.6f);
 
     private static FastNoiseLite makeFnl(int seed, float freq, int oct, float lac, float gain) {
         FastNoiseLite fnl = new FastNoiseLite(seed);
@@ -55,22 +56,28 @@ public final class LocalTerrainProvider {
 
         public HeightmapData(short[][] heightmap, short[][] biomeIds, int width, int height, float[] climate) {
             this.heightmap = heightmap;
-            this.biomeIds  = biomeIds;
-            this.width     = width;
-            this.height    = height;
-            this.climate   = climate;
+            this.biomeIds = biomeIds;
+            this.width = width;
+            this.height = height;
+            this.climate = climate;
         }
     }
 
-    private static record CacheKey(int i1, int j1, int i2, int j2) {}
-    private static record CacheEntry(HeightmapData data, AtomicLong lastAccessed) {}
+    private static record CacheKey(int i1, int j1, int i2, int j2) {
+    }
+
+    private static record CacheEntry(HeightmapData data, AtomicLong lastAccessed) {
+    }
 
     private static final int MAX_CACHE_SIZE = 64;
     private static final int MAX_CACHE_SIZE_HEADROOM = 8;
     private static final Map<CacheKey, CacheEntry> CACHE = new ConcurrentHashMap<>();
     private static final AtomicLong CACHE_CLOCK = new AtomicLong();
     private static final Map<CacheKey, Future<HeightmapData>> PENDING = new ConcurrentHashMap<>();
-    /** Single thread for pipeline.get() so MemoryTileStore is not accessed concurrently. */
+    /**
+     * Single thread for pipeline.get() so MemoryTileStore is not accessed
+     * concurrently.
+     */
     private static final ExecutorService INFERENCE_EXECUTOR = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "terrain-diffusion-inference");
         t.setDaemon(true);
@@ -105,7 +112,10 @@ public final class LocalTerrainProvider {
         PENDING.clear();
     }
 
-    /** Seed is 64-bit world seed. Creates provider once; later worlds only update seed and clear caches (lightweight). */
+    /**
+     * Seed is 64-bit world seed. Creates provider once; later worlds only update
+     * seed and clear caches (lightweight).
+     */
     public static synchronized void init(long seed) {
         if (TEST_HEIGHTMAP_SUPPLIER != null) {
             instanceSeed = seed;
@@ -115,7 +125,8 @@ public final class LocalTerrainProvider {
         }
         PipelineModels.awaitLoad();
         PipelineModels models = PipelineModels.getInstance();
-        if (models == null) throw new IllegalStateException("PipelineModels failed to load");
+        if (models == null)
+            throw new IllegalStateException("PipelineModels failed to load");
         if (INSTANCE == null) {
             INSTANCE = new LocalTerrainProvider(seed, models);
             instanceSeed = seed;
@@ -138,13 +149,16 @@ public final class LocalTerrainProvider {
             }
             return INSTANCE;
         }
-        if (INSTANCE != null) return INSTANCE;
+        if (INSTANCE != null)
+            return INSTANCE;
 
-        synchronized(INIT_LOCK) {
-            if (INSTANCE != null) return INSTANCE;
+        synchronized (INIT_LOCK) {
+            if (INSTANCE != null)
+                return INSTANCE;
             PipelineModels.awaitLoad();
             PipelineModels models = PipelineModels.getInstance();
-            if (models == null) throw new IllegalStateException("PipelineModels failed to load");
+            if (models == null)
+                throw new IllegalStateException("PipelineModels failed to load");
             INSTANCE = new LocalTerrainProvider(0L, models);
             instanceSeed = 0L;
         }
@@ -213,9 +227,12 @@ public final class LocalTerrainProvider {
 
     /**
      * Fetch heightmap for a block-coordinate region (i=Z, j=X).
-     * Coordinates are in block space; scale from config determines blocks per native pixel.
-     * Blocks the calling thread until the tile is ready (one tile can take 10–30+ seconds).
-     * If the caller is the server or a chunk worker, the game will stall until this returns.
+     * Coordinates are in block space; scale from config determines blocks per
+     * native pixel.
+     * Blocks the calling thread until the tile is ready (one tile can take 10–30+
+     * seconds).
+     * If the caller is the server or a chunk worker, the game will stall until this
+     * returns.
      */
     public HeightmapData fetchHeightmap(int i1, int j1, int i2, int j2) {
         CacheKey key = new CacheKey(i1, j1, i2, j2);
@@ -278,10 +295,10 @@ public final class LocalTerrainProvider {
         int headroomHalf = MAX_CACHE_SIZE_HEADROOM / 2;
         if (CACHE.size() > maxSize + headroomHalf) {
             CACHE.entrySet().stream()
-                .sorted(Comparator.comparingLong(e -> e.getValue().lastAccessed.get()))
-                .limit(MAX_CACHE_SIZE_HEADROOM)
-                .map(Map.Entry::getKey)
-                .forEach(CACHE::remove);
+                    .sorted(Comparator.comparingLong(e -> e.getValue().lastAccessed.get()))
+                    .limit(MAX_CACHE_SIZE_HEADROOM)
+                    .map(Map.Entry::getKey)
+                    .forEach(CACHE::remove);
         }
     }
 
@@ -295,7 +312,7 @@ public final class LocalTerrainProvider {
         float[] elevPadded = pipeline.get(i1 - 1, j1 - 1, i2 + 1, j2 + 1, false)[0];
         float[][] out = pipeline.get(i1, j1, i2, j2, true);
         float[] elevFlat = out[0];
-        float[] climate  = out[1];
+        float[] climate = out[1];
 
         short[] biomeFlat = BiomeClassifier.classify(elevFlat, climate, i1, j1, elevPadded, H, W, NATIVE_RESOLUTION);
         return buildHeightmapData(elevFlat, biomeFlat, climate, H, W);
@@ -321,7 +338,7 @@ public final class LocalTerrainProvider {
         int nH = i2p - i1p, nW = j2p - j1p;
 
         float[][] out = pipeline.get(i1p, j1p, i2p, j2p, true);
-        float[] elevNativeFlat    = out[0];
+        float[] elevNativeFlat = out[0];
         float[] climateNativeFlat = out[1];
 
         // Bilinear upsample elevation: (nH, nW) → (nH*scale, nW*scale)
@@ -329,17 +346,18 @@ public final class LocalTerrainProvider {
         float[][] elevUp = LaplacianUtils.bilinearResize(elevNative2D, nH * scale, nW * scale);
 
         // Crop offsets in the upsampled array
-        int padUp   = 2 * scale;
+        int padUp = 2 * scale;
         int offsetI = i1 - i1n * scale;
         int offsetJ = j1 - j1n * scale;
-        int cropI1  = padUp + offsetI;
-        int cropJ1  = padUp + offsetJ;
+        int cropI1 = padUp + offsetI;
+        int cropJ1 = padUp + offsetJ;
 
-        float[] elevSmooth = cropFlat(elevUp, cropI1,     cropJ1,     H,   W,   nH * scale, nW * scale);
-        float[] elevPadded = cropFlat(elevUp, cropI1 - 1, cropJ1 - 1, H+2, W+2, nH * scale, nW * scale);
+        float[] elevSmooth = cropFlat(elevUp, cropI1, cropJ1, H, W, nH * scale, nW * scale);
+        float[] elevPadded = cropFlat(elevUp, cropI1 - 1, cropJ1 - 1, H + 2, W + 2, nH * scale, nW * scale);
 
         // Upsample climate (4, nH, nW) → (4, H, W)
-        float[] climate = upsampleClimate(climateNativeFlat, nH, nW, cropI1, cropJ1, H, W, scale, nH * scale, nW * scale);
+        float[] climate = upsampleClimate(climateNativeFlat, nH, nW, cropI1, cropJ1, H, W, scale, nH * scale,
+                nW * scale);
 
         float[] elevOut = addElevationNoise(elevSmooth, elevPadded, i1, j1, H, W, pixelSizeM);
 
@@ -352,18 +370,19 @@ public final class LocalTerrainProvider {
     // =========================================================================
 
     private float[] addElevationNoise(float[] elevSmooth, float[] elevPadded,
-                                       int i1, int j1, int H, int W, float pixelSizeM) {
+            int i1, int j1, int H, int W, float pixelSizeM) {
         float[] slopeGradient = sobelGradient(elevPadded, H + 2, W + 2, H, W);
         float[] elevOut = elevSmooth.clone();
         float normFactor = 40f * pixelSizeM / NATIVE_RESOLUTION;
         float ampC = 100f * pixelSizeM / NATIVE_RESOLUTION;
-        float ampF = 70f  * pixelSizeM / NATIVE_RESOLUTION;
+        float ampF = 70f * pixelSizeM / NATIVE_RESOLUTION;
 
         for (int r = 0; r < H; r++) {
             for (int c = 0; c < W; c++) {
                 int idx = r * W + c;
                 float e = elevSmooth[idx];
-                if (e < 0f) continue;
+                if (e < 0f)
+                    continue;
 
                 float grad = slopeGradient[idx];
                 float sf = Math.min(1f, grad / normFactor);
@@ -372,25 +391,26 @@ public final class LocalTerrainProvider {
                 float nx = j1 + c, ny = i1 + r;
                 elevOut[idx] = e
                         + ELEV_NOISE_COARSE.GetNoise(nx, ny) * ampC * sf
-                        + ELEV_NOISE_FINE.GetNoise(nx, ny)   * ampF * sf;
+                        + ELEV_NOISE_FINE.GetNoise(nx, ny) * ampF * sf;
             }
         }
         return elevOut;
     }
 
     private static float[] sobelGradient(float[] padded, int pH, int pW, int H, int W) {
-        final float[] SOBEL_X = {-1,0,1, -2,0,2, -1,0,1};
-        final float[] SOBEL_Y = {-1,-2,-1, 0,0,0, 1,2,1};
+        final float[] SOBEL_X = { -1, 0, 1, -2, 0, 2, -1, 0, 1 };
+        final float[] SOBEL_Y = { -1, -2, -1, 0, 0, 0, 1, 2, 1 };
         float[] result = new float[H * W];
         for (int r = 0; r < H; r++) {
             for (int c = 0; c < W; c++) {
                 float dx = 0, dy = 0;
                 for (int k = 0; k < 9; k++) {
-                    float v = padded[(r + k/3) * pW + (c + k%3)];
+                    float v = padded[(r + k / 3) * pW + (c + k % 3)];
                     dx += v * SOBEL_X[k];
                     dy += v * SOBEL_Y[k];
                 }
-                dx /= 8f; dy /= 8f;
+                dx /= 8f;
+                dy /= 8f;
                 result[r * W + c] = (float) Math.sqrt(dx * dx + dy * dy);
             }
         }
@@ -398,9 +418,10 @@ public final class LocalTerrainProvider {
     }
 
     private static float[] upsampleClimate(float[] climNative, int nH, int nW,
-                                            int cropI1, int cropJ1, int H, int W,
-                                            int scale, int upH, int upW) {
-        if (climNative == null) return null;
+            int cropI1, int cropJ1, int H, int W,
+            int scale, int upH, int upW) {
+        if (climNative == null)
+            return null;
         float[] result = new float[4 * H * W];
         for (int ch = 0; ch < 4; ch++) {
             float[][] chNative = new float[nH][nW];
@@ -426,18 +447,20 @@ public final class LocalTerrainProvider {
 
     private static float[][] to2D(float[] flat, int H, int W) {
         float[][] a = new float[H][W];
-        for (int r = 0; r < H; r++) System.arraycopy(flat, r * W, a[r], 0, W);
+        for (int r = 0; r < H; r++)
+            System.arraycopy(flat, r * W, a[r], 0, W);
         return a;
     }
 
-    private static HeightmapData buildHeightmapData(float[] elevFlat, short[] biomeFlat, float[] climate, int H, int W) {
+    private static HeightmapData buildHeightmapData(float[] elevFlat, short[] biomeFlat, float[] climate, int H,
+            int W) {
         short[][] heightmap = new short[H][W];
-        short[][] biomeIds  = new short[H][W];
+        short[][] biomeIds = new short[H][W];
         for (int r = 0; r < H; r++)
             for (int c = 0; c < W; c++) {
                 float e = elevFlat[r * W + c];
                 heightmap[r][c] = (short) Math.max(-32768, Math.min(32767, (int) Math.floor(e)));
-                biomeIds[r][c]  = biomeFlat[r * W + c];
+                biomeIds[r][c] = biomeFlat[r * W + c];
             }
         return new HeightmapData(heightmap, biomeIds, W, H, climate);
     }

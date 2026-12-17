@@ -32,7 +32,8 @@ import java.nio.file.Path;
 public final class TerrainDiffusionLifecycle {
     public static final String MOD_ID = "terrain-diffusion-mc";
     private static final Logger LOG = LoggerFactory.getLogger(TerrainDiffusionLifecycle.class);
-    public static final ResourceLocation TERRAIN_DIFFUSION_ID = ResourceLocation.fromNamespaceAndPath(MOD_ID, "terrain_diffusion");
+    public static final ResourceLocation TERRAIN_DIFFUSION_ID = ResourceLocation.fromNamespaceAndPath(MOD_ID,
+            "terrain_diffusion");
     private static boolean initialized;
 
     private TerrainDiffusionLifecycle() {
@@ -64,16 +65,17 @@ public final class TerrainDiffusionLifecycle {
         PipelineModels.load();
     }
 
-
     /**
-     * Registers the common biome source codec through the active loader's registry hook.
+     * Registers the common biome source codec through the active loader's registry
+     * hook.
      */
     public static void registerBiomeSourceCodecs(CodecRegistrar<MapCodec<? extends BiomeSource>> registrar) {
         registrar.register(TERRAIN_DIFFUSION_ID, TerrainDiffusionBiomeSource.CODEC);
     }
 
     /**
-     * Registers the common density function codec through the active loader's registry hook.
+     * Registers the common density function codec through the active loader's
+     * registry hook.
      */
     public static void registerDensityFunctionCodecs(CodecRegistrar<MapCodec<? extends DensityFunction>> registrar) {
         registrar.register(TERRAIN_DIFFUSION_ID, TerrainDiffusionDensityFunction.CODEC);

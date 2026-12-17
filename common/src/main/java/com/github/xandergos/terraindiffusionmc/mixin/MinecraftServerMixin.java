@@ -26,7 +26,7 @@ public class MinecraftServerMixin {
 
     @Inject(method = "setInitialSpawn", at = @At("HEAD"), cancellable = true)
     private static void overrideWorldSpawn(ServerLevel world, ServerLevelData worldProperties,
-                                           boolean bonusChest, boolean debugWorld, CallbackInfo ci) {
+            boolean bonusChest, boolean debugWorld, CallbackInfo ci) {
         if (!world.dimension().equals(Level.OVERWORLD)) {
             return;
         }

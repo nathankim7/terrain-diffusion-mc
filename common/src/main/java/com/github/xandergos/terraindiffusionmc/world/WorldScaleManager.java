@@ -18,8 +18,10 @@ public final class WorldScaleManager {
     /**
      * Loads or creates per-world scale settings and sets the active runtime value.
      *
-     * <p>If the world has no explicit stored scale yet, this applies pending
-     * world-creation selection when present, otherwise falls back to {@value #DEFAULT_SCALE}.
+     * <p>
+     * If the world has no explicit stored scale yet, this applies pending
+     * world-creation selection when present, otherwise falls back to
+     * {@value #DEFAULT_SCALE}.
      */
     public static void initializeForWorld(ServerLevel serverWorld) {
         WorldScaleSettingsState worldScaleSettingsState = serverWorld.getDataStorage()
@@ -47,7 +49,8 @@ public final class WorldScaleManager {
     }
 
     /**
-     * Updates world scale for the currently loaded world and persists it immediately.
+     * Updates world scale for the currently loaded world and persists it
+     * immediately.
      */
     public static void setCurrentScale(ServerLevel serverWorld, int configuredScale) {
         int clampedScale = clampScale(configuredScale);

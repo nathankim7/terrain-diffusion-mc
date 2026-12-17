@@ -11,7 +11,8 @@ import java.nio.file.Path;
 /**
  * Loads model-specific WorldPipeline constants from a JSON resource.
  *
- * <p>The file format mirrors the Python WorldPipeline config so swapping
+ * <p>
+ * The file format mirrors the Python WorldPipeline config so swapping
  * to a different trained model can be done by replacing a single config file.
  */
 public final class WorldPipelineModelConfig {
@@ -126,11 +127,11 @@ public final class WorldPipelineModelConfig {
         config.nativeResolution = 30.0f;
         config.latentCompression = 8;
         config.coarsePooling = 1;
-        config.coarseMeans = new float[]{0f, 0f, 15f, 450f, 800f, 65f};
-        config.coarseStds = new float[]{1f, 1f, 20f, 450f, 700f, 35f};
-        config.condSnr = new float[]{1f, 1f, 1f, 1f, 1f};
-        config.frequencyMult = new float[]{1f, 1f, 1f, 1f, 1f};
-        config.histogramRaw = new float[]{0f, 0f, 0f, 0f, 0f};
+        config.coarseMeans = new float[] { 0f, 0f, 15f, 450f, 800f, 65f };
+        config.coarseStds = new float[] { 1f, 1f, 20f, 450f, 700f, 35f };
+        config.condSnr = new float[] { 1f, 1f, 1f, 1f, 1f };
+        config.frequencyMult = new float[] { 1f, 1f, 1f, 1f, 1f };
+        config.histogramRaw = new float[] { 0f, 0f, 0f, 0f, 0f };
         config.residualMean = 0f;
         config.residualStd = 1f;
         config.elevCoarsePoolMode = "mean";

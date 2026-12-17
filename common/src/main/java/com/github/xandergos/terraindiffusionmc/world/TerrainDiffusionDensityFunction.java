@@ -7,16 +7,14 @@ import com.mojang.serialization.MapCodec;
 import net.minecraft.util.KeyDispatchDataCodec;
 import net.minecraft.world.level.levelgen.DensityFunction;
 
-
 public class TerrainDiffusionDensityFunction implements DensityFunction {
 
     private static final int SCALE_6_SURFACE_TOP_EXCLUSIVE = 2032;
 
-    public static final MapCodec<TerrainDiffusionDensityFunction> CODEC =
-            MapCodec.unit(TerrainDiffusionDensityFunction::new);
+    public static final MapCodec<TerrainDiffusionDensityFunction> CODEC = MapCodec
+            .unit(TerrainDiffusionDensityFunction::new);
 
-    public static final TerrainDiffusionDensityFunction INSTANCE =
-            new TerrainDiffusionDensityFunction();
+    public static final TerrainDiffusionDensityFunction INSTANCE = new TerrainDiffusionDensityFunction();
 
     @Override
     public double compute(DensityFunction.FunctionContext pos) {
@@ -50,7 +48,8 @@ public class TerrainDiffusionDensityFunction implements DensityFunction {
     }
 
     /**
-     * Converts a pipeline height into the surface threshold used by terrain density.
+     * Converts a pipeline height into the surface threshold used by terrain
+     * density.
      * Minecraft 1.21.1 cannot build above y=2031, so only scale 6 saturates at
      * that legal exclusive top; HeightConverter itself retains the raw model range.
      */
@@ -71,8 +70,10 @@ public class TerrainDiffusionDensityFunction implements DensityFunction {
         HeightmapData data;
 
         void update(int x, int z) {
-            if (x < blockStartX || x >= blockEndX) this.init(x, z);
-            if (z < blockStartZ || z >= blockEndZ) this.init(x, z);
+            if (x < blockStartX || x >= blockEndX)
+                this.init(x, z);
+            if (z < blockStartZ || z >= blockEndZ)
+                this.init(x, z);
         }
 
         void init(int x, int z) {
@@ -88,13 +89,14 @@ public class TerrainDiffusionDensityFunction implements DensityFunction {
             this.blockEndZ = blockStartZ + tileSize;
 
             this.data = LocalTerrainProvider.getInstance()
-                .fetchHeightmap(blockStartZ, blockStartX, blockEndZ, blockEndX);
+                    .fetchHeightmap(blockStartZ, blockStartX, blockEndZ, blockEndX);
         }
     }
 
     @Override
     public void fillArray(double[] densities, DensityFunction.ContextProvider applier) {
-        if (densities.length == 0) return;
+        if (densities.length == 0)
+            return;
 
         FillContext ctx = new FillContext();
         DensityFunction.FunctionContext pos = applier.forIndex(0);
@@ -116,7 +118,7 @@ public class TerrainDiffusionDensityFunction implements DensityFunction {
                 continue;
             }
 
-            int localX = Math.max(0, Math.min(data.width  - 1, x - ctx.blockStartX));
+            int localX = Math.max(0, Math.min(data.width - 1, x - ctx.blockStartX));
             int localZ = Math.max(0, Math.min(data.height - 1, z - ctx.blockStartZ));
 
             densities[i] = densityForScale(

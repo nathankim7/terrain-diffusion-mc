@@ -62,12 +62,12 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
     private static final ResourceKey<Biome> SNOWY_TAIGA_SPARSE = ResourceKey.create(
             Registries.BIOME, ResourceLocation.fromNamespaceAndPath("terrain-diffusion-mc", "snowy_taiga_sparse"));
 
-    public static final MapCodec<TerrainDiffusionBiomeSource> CODEC = RecordCodecBuilder.mapCodec((instance) ->
-            instance.group(
+    public static final MapCodec<TerrainDiffusionBiomeSource> CODEC = RecordCodecBuilder.mapCodec((instance) -> instance
+            .group(
                     RegistryOps.retrieveGetter(Registries.BIOME),
                     RegistryOps.retrieveGetter(Registries.MULTI_NOISE_BIOME_SOURCE_PARAMETER_LIST),
-                    RegistryOps.retrieveGetter(Registries.NOISE_SETTINGS)
-            ).apply(instance, instance.stable(TerrainDiffusionBiomeSource::new)));
+                    RegistryOps.retrieveGetter(Registries.NOISE_SETTINGS))
+            .apply(instance, instance.stable(TerrainDiffusionBiomeSource::new)));
 
     private static final FastNoiseLite TEMP_JITTER_NOISE = makeFnl(10101, 1f / 260f, 3);
     private static final FastNoiseLite HUMIDITY_NOISE = makeFnl(20202, 1f / 220f, 3);
@@ -96,8 +96,8 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
             boolean isOcean,
             boolean isBeach,
             boolean isMountain,
-            boolean isRiver
-    ) {}
+            boolean isRiver) {
+    }
 
     private record ResolvedState(
             Climate.ParameterList<Holder<Biome>> overworldParameters,
@@ -105,8 +105,8 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
             Set<Holder<Biome>> possibleBiomeSet,
             List<CustomBiomeEntry> extraCustomBiomes,
             Holder<Biome> fallbackBiome,
-            SurfaceRules.RuleSource overworldSurfaceRule
-    ) {}
+            SurfaceRules.RuleSource overworldSurfaceRule) {
+    }
 
     private final HolderGetter<Biome> biomeLookup;
     private final HolderGetter<MultiNoiseBiomeSourceParameterList> parameterListLookup;
@@ -121,16 +121,14 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
 
     public TerrainDiffusionBiomeSource(
             HolderGetter<Biome> biomeLookup,
-            HolderGetter<MultiNoiseBiomeSourceParameterList> parameterListLookup
-    ) {
+            HolderGetter<MultiNoiseBiomeSourceParameterList> parameterListLookup) {
         this(biomeLookup, parameterListLookup, null);
     }
 
     public TerrainDiffusionBiomeSource(
             HolderGetter<Biome> biomeLookup,
             HolderGetter<MultiNoiseBiomeSourceParameterList> parameterListLookup,
-            HolderGetter<NoiseGeneratorSettings> noiseSettingsLookup
-    ) {
+            HolderGetter<NoiseGeneratorSettings> noiseSettingsLookup) {
         this.biomeLookup = biomeLookup;
         this.parameterListLookup = parameterListLookup;
         this.noiseSettingsLookup = noiseSettingsLookup;
@@ -207,8 +205,7 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
                     Set.copyOf(possibleList),
                     List.copyOf(extraCustom),
                     fallback,
-                    overworldRule
-            );
+                    overworldRule);
             this.lastAppliedOverride = override;
             this.resolvedState = state;
             return state;
@@ -222,7 +219,8 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
 
     /**
      * Updates this biome source's explicit {@code multi_noise} parameter override.
-     * Expected to run during server startup (at the head of {@code MinecraftServer.createLevels})
+     * Expected to run during server startup (at the head of
+     * {@code MinecraftServer.createLevels})
      * before worldgen worker threads begin querying {@link #getNoiseBiome}.
      */
     public void setDatapackMultiNoiseOverride(Climate.ParameterList<Holder<Biome>> override) {
@@ -235,20 +233,19 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
 
     /**
      * Reads explicit multi_noise biome parameter lists from a datapack's
-     * {@code dimension/overworld.json} (or {@code worldgen/world_preset/normal.json})
+     * {@code dimension/overworld.json} (or
+     * {@code worldgen/world_preset/normal.json})
      * so packs like WWOO that supply custom 6D climate parameter boxes apply to the
      * {@link TerrainDiffusionBiomeSource} instances inside {@code registries}.
      */
     public static boolean applyDatapackMultiNoiseOverride(
             ResourceManager resourceManager,
-            HolderLookup.Provider registries
-    ) {
+            HolderLookup.Provider registries) {
         if (resourceManager == null || registries == null) {
             return false;
         }
-        Climate.ParameterList<Holder<Biome>> parsed =
-                parseMultiNoiseFromDimensionJson(resourceManager, registries,
-                        ResourceLocation.withDefaultNamespace("dimension/overworld.json"), false);
+        Climate.ParameterList<Holder<Biome>> parsed = parseMultiNoiseFromDimensionJson(resourceManager, registries,
+                ResourceLocation.withDefaultNamespace("dimension/overworld.json"), false);
         if (parsed == null) {
             parsed = parseMultiNoiseFromDimensionJson(resourceManager, registries,
                     ResourceLocation.withDefaultNamespace("worldgen/world_preset/normal.json"), true);
@@ -259,55 +256,58 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
 
     private static void applyOverrideToRegistrySources(
             HolderLookup.Provider registries,
-            Climate.ParameterList<Holder<Biome>> override
-    ) {
-        registries.lookup(Registries.LEVEL_STEM).ifPresent(levelStems ->
-                levelStems.listElements().forEach(ref -> {
-                    if (ref.isBound() && ref.value().generator().getBiomeSource() instanceof TerrainDiffusionBiomeSource tdbs) {
+            Climate.ParameterList<Holder<Biome>> override) {
+        registries.lookup(Registries.LEVEL_STEM).ifPresent(levelStems -> levelStems.listElements().forEach(ref -> {
+            if (ref.isBound() && ref.value().generator().getBiomeSource() instanceof TerrainDiffusionBiomeSource tdbs) {
+                tdbs.setDatapackMultiNoiseOverride(override);
+            }
+        }));
+        registries.lookup(Registries.WORLD_PRESET).ifPresent(presets -> presets.listElements().forEach(ref -> {
+            if (ref.isBound()) {
+                for (LevelStem stem : ref.value().createWorldDimensions().dimensions().values()) {
+                    if (stem.generator().getBiomeSource() instanceof TerrainDiffusionBiomeSource tdbs) {
                         tdbs.setDatapackMultiNoiseOverride(override);
                     }
-                }));
-        registries.lookup(Registries.WORLD_PRESET).ifPresent(presets ->
-                presets.listElements().forEach(ref -> {
-                    if (ref.isBound()) {
-                        for (LevelStem stem : ref.value().createWorldDimensions().dimensions().values()) {
-                            if (stem.generator().getBiomeSource() instanceof TerrainDiffusionBiomeSource tdbs) {
-                                tdbs.setDatapackMultiNoiseOverride(override);
-                            }
-                        }
-                    }
-                }));
+                }
+            }
+        }));
     }
 
     private static Climate.ParameterList<Holder<Biome>> parseMultiNoiseFromDimensionJson(
             ResourceManager resourceManager,
             HolderLookup.Provider registries,
             ResourceLocation resourceId,
-            boolean isWorldPreset
-    ) {
+            boolean isWorldPreset) {
         Optional<Resource> resOpt = resourceManager.getResource(resourceId);
         if (resOpt.isEmpty()) {
             return null;
         }
         try (var reader = new InputStreamReader(resOpt.get().open(), StandardCharsets.UTF_8)) {
             JsonElement rootEl = JsonParser.parseReader(reader);
-            if (!rootEl.isJsonObject()) return null;
+            if (!rootEl.isJsonObject())
+                return null;
             JsonObject root = rootEl.getAsJsonObject();
             JsonObject stemObj = root;
             if (isWorldPreset) {
-                if (!root.has("dimensions") || !root.get("dimensions").isJsonObject()) return null;
+                if (!root.has("dimensions") || !root.get("dimensions").isJsonObject())
+                    return null;
                 JsonObject dims = root.getAsJsonObject("dimensions");
-                if (!dims.has("minecraft:overworld") || !dims.get("minecraft:overworld").isJsonObject()) return null;
+                if (!dims.has("minecraft:overworld") || !dims.get("minecraft:overworld").isJsonObject())
+                    return null;
                 stemObj = dims.getAsJsonObject("minecraft:overworld");
             }
-            if (!stemObj.has("generator") || !stemObj.get("generator").isJsonObject()) return null;
+            if (!stemObj.has("generator") || !stemObj.get("generator").isJsonObject())
+                return null;
             JsonObject gen = stemObj.getAsJsonObject("generator");
-            if (!gen.has("biome_source") || !gen.get("biome_source").isJsonObject()) return null;
+            if (!gen.has("biome_source") || !gen.get("biome_source").isJsonObject())
+                return null;
             JsonObject bs = gen.getAsJsonObject("biome_source");
             if (!bs.has("type") || !bs.has("biomes") || !bs.get("biomes").isJsonArray()) {
                 if (!isWorldPreset) {
-                    LOG.warn("Ignoring {} biome_source (type={}, hasBiomesArray={}); only explicit multi_noise 'biomes' lists override Terrain Diffusion climate boxes",
-                            resourceId, bs.has("type") ? bs.get("type").getAsString() : "missing", bs.has("biomes") && bs.get("biomes").isJsonArray());
+                    LOG.warn(
+                            "Ignoring {} biome_source (type={}, hasBiomesArray={}); only explicit multi_noise 'biomes' lists override Terrain Diffusion climate boxes",
+                            resourceId, bs.has("type") ? bs.get("type").getAsString() : "missing",
+                            bs.has("biomes") && bs.get("biomes").isJsonArray());
                 }
                 return null;
             }
@@ -325,7 +325,8 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
                     .filter(list -> !list.values().isEmpty())
                     .orElse(null);
             if (parsed != null) {
-                LOG.info("Applied {} explicit multi_noise climate parameter entries from {}", parsed.values().size(), resourceId);
+                LOG.info("Applied {} explicit multi_noise climate parameter entries from {}", parsed.values().size(),
+                        resourceId);
             } else {
                 LOG.warn("Failed to decode explicit multi_noise 'biomes' parameter list from {}", resourceId);
             }
@@ -337,14 +338,13 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
     }
 
     private Climate.ParameterList<Holder<Biome>> resolveOverworldParameterList(
-            Climate.ParameterList<Holder<Biome>> override
-    ) {
+            Climate.ParameterList<Holder<Biome>> override) {
         if (override != null) {
             return override;
         }
         if (parameterListLookup != null) {
-            Optional<Holder.Reference<MultiNoiseBiomeSourceParameterList>> holder =
-                    parameterListLookup.get(MultiNoiseBiomeSourceParameterLists.OVERWORLD);
+            Optional<Holder.Reference<MultiNoiseBiomeSourceParameterList>> holder = parameterListLookup
+                    .get(MultiNoiseBiomeSourceParameterLists.OVERWORLD);
             if (holder.isPresent()) {
                 return holder.get().value().parameters();
             }
@@ -367,15 +367,18 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
                 holder.is(BiomeTags.IS_OCEAN) || holder.is(BiomeTags.IS_DEEP_OCEAN),
                 holder.is(BiomeTags.IS_BEACH),
                 holder.is(BiomeTags.IS_MOUNTAIN),
-                holder.is(BiomeTags.IS_RIVER)
-        );
+                holder.is(BiomeTags.IS_RIVER));
     }
 
     private static float mapMcTempToMultiNoise(float mcTemp) {
-        if (mcTemp < 0.05f) return -0.72f;
-        if (mcTemp < 0.35f) return -0.30f;
-        if (mcTemp < 0.75f) return 0.02f;
-        if (mcTemp < 1.15f) return 0.38f;
+        if (mcTemp < 0.05f)
+            return -0.72f;
+        if (mcTemp < 0.35f)
+            return -0.30f;
+        if (mcTemp < 0.75f)
+            return 0.02f;
+        if (mcTemp < 1.15f)
+            return 0.38f;
         return 0.76f;
     }
 
@@ -419,7 +422,8 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
         int surfaceY = HeightConverter.convertToMinecraftHeight(elevMeters);
         int belowSurface = surfaceY - blockY;
 
-        float[] tempHumid = resolveTemperatureAndHumidity(data, localX, localZ, baseBiomeId, elevMeters, blockX, blockZ);
+        float[] tempHumid = resolveTemperatureAndHumidity(data, localX, localZ, baseBiomeId, elevMeters, blockX,
+                blockZ);
         float temperature = tempHumid[0];
         float humidity = tempHumid[1];
 
@@ -454,7 +458,8 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
             }
         }
 
-        // Surface custom datapack biomes added via #minecraft:is_overworld (not in overworld.json)
+        // Surface custom datapack biomes added via #minecraft:is_overworld (not in
+        // overworld.json)
         if (depth < 0.1f && !state.extraCustomBiomes().isEmpty()) {
             float customPocket = CUSTOM_REGION_NOISE.GetNoise(blockX, blockZ);
             if (customPocket > 0.18f) {
@@ -472,8 +477,7 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
                 clamp(continentalness, -1.18f, 1.0f),
                 clamp(erosion, -1.0f, 1.0f),
                 clamp(depth, 0.0f, 1.1f),
-                weirdness
-        );
+                weirdness);
 
         Holder<Biome> matched = state.overworldParameters().findValue(target);
         return matched != null ? matched : defaultEntry;
@@ -491,8 +495,7 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
     }
 
     private static float[] resolveTemperatureAndHumidity(
-            HeightmapData data, int localX, int localZ, short baseBiomeId, short elevMeters, int blockX, int blockZ
-    ) {
+            HeightmapData data, int localX, int localZ, short baseBiomeId, short elevMeters, int blockX, int blockZ) {
         float tNoise = TEMP_JITTER_NOISE.GetNoise(blockX, blockZ);
         float hNoise = HUMIDITY_NOISE.GetNoise(blockX, blockZ);
 
@@ -504,14 +507,16 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
             // Map tempC (-10..30) -> [-0.95..0.95] and precip (50..2200) -> [-0.85..0.85]
             float mappedTemp = ((tempC - 10.0f) / 18.0f) + 0.50f * tNoise;
             float mappedHumid = ((precip - 950.0f) / 900.0f) + 0.75f * hNoise;
-            return new float[]{clamp(mappedTemp, -0.98f, 0.98f), clamp(mappedHumid, -0.98f, 0.98f)};
+            return new float[] { clamp(mappedTemp, -0.98f, 0.98f), clamp(mappedHumid, -0.98f, 0.98f) };
         }
 
-        // Fallback when only heightmap + coarse baseBiomeId are present (e.g., synthetic TestHeightmapSupplier)
+        // Fallback when only heightmap + coarse baseBiomeId are present (e.g.,
+        // synthetic TestHeightmapSupplier)
         float baseTemp;
         float baseHumid;
         switch (baseBiomeId) {
-            case 3, 16, 32, 33, 48, 116 -> { // SNOWY_PLAINS, SNOWY_TAIGA, SNOWY_SLOPES, FROZEN_PEAKS, FROZEN_OCEAN, SNOWY_TAIGA_SPARSE
+            case 3, 16, 32, 33, 48, 116 -> { // SNOWY_PLAINS, SNOWY_TAIGA, SNOWY_SLOPES, FROZEN_PEAKS, FROZEN_OCEAN,
+                                             // SNOWY_TAIGA_SPARSE
                 baseTemp = -0.68f;
                 baseHumid = (baseBiomeId == 3) ? -0.30f : 0.25f;
             }
@@ -555,7 +560,7 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
 
         float temp = baseTemp + 0.80f * tNoise;
         float humid = baseHumid + 1.15f * hNoise;
-        return new float[]{clamp(temp, -0.98f, 0.98f), clamp(humid, -0.98f, 0.98f)};
+        return new float[] { clamp(temp, -0.98f, 0.98f), clamp(humid, -0.98f, 0.98f) };
     }
 
     private static float computeContinentalness(short elevMeters, float cNoise) {
@@ -577,7 +582,8 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
         if (elevMeters > 2000) {
             return clamp(0.55f + 0.40f * cNoise, 0.32f, 0.95f); // strictly farInland for high alpine peaks
         }
-        // Inland: span nearInland (-0.11..0.03), midInland (0.03..0.30), farInland (0.30..1.0)
+        // Inland: span nearInland (-0.11..0.03), midInland (0.03..0.30), farInland
+        // (0.30..1.0)
         float elevFactor = clamp((elevMeters - 32.0f) / 1400.0f, 0.0f, 0.72f);
         return clamp(0.05f + elevFactor + 0.88f * cNoise, -0.10f, 0.92f);
     }
@@ -600,9 +606,11 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
             return clamp(0.68f + 0.35f * eNoise, 0.56f, 0.95f); // swamp / mangrove_swamp
         }
         if (elevMeters >= 150 && eNoise >= 0.08f && eNoise <= 0.22f) {
-            return 0.50f; // erosion 5 ([0.45, 0.55]) band for windswept_savanna / windswept_gravelly_hills
+            return 0.50f; // erosion 5 ([0.45, 0.55]) band for windswept_savanna /
+                          // windswept_gravelly_hills
         }
-        // Lowland/midland: span flat (0.05..0.45), windswept (0.45..0.55), hills (-0.375..0.05), eroded (0.55..0.85)
+        // Lowland/midland: span flat (0.05..0.45), windswept (0.45..0.55), hills
+        // (-0.375..0.05), eroded (0.55..0.85)
         return clamp(0.18f + 1.35f * eNoise, -0.48f, 0.85f);
     }
 
@@ -614,8 +622,7 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
             float slope,
             float weirdness,
             int blockX,
-            int blockZ
-    ) {
+            int blockZ) {
         boolean isOcean = elevMeters < 0;
         boolean isBeach = elevMeters >= 0 && elevMeters <= 32;
         boolean isMountain = elevMeters > 1200 || slope > 0.45f;
@@ -633,11 +640,16 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
                 continue;
             }
             double score = Math.abs(entry.targetTemp() - targetTemp) * 2.0;
-            if (entry.isMountain() && !isMountain) score += 0.6;
-            if (!entry.isMountain() && isMountain && entry.targetTemp() > -0.2f) score += 0.4;
-            if (entry.isRiver() && !isRiver) score += 0.8;
-            if (!entry.hasPrecipitation() && targetHumid > 0.35f) score += 0.5;
-            if (entry.hasPrecipitation() && targetHumid < -0.55f) score += 0.5;
+            if (entry.isMountain() && !isMountain)
+                score += 0.6;
+            if (!entry.isMountain() && isMountain && entry.targetTemp() > -0.2f)
+                score += 0.4;
+            if (entry.isRiver() && !isRiver)
+                score += 0.8;
+            if (!entry.hasPrecipitation() && targetHumid > 0.35f)
+                score += 0.5;
+            if (entry.hasPrecipitation() && targetHumid < -0.55f)
+                score += 0.5;
 
             if (score < bestScore - 0.15) {
                 bestScore = score;
@@ -669,7 +681,9 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
     private static final int LOCATE_MAX_Y = 320;
 
     @Override
-    public Pair<BlockPos, Holder<Biome>> findClosestBiome3d(BlockPos origin, int radius, int horizontalBlockCheckInterval, int verticalBlockCheckInterval, Predicate<Holder<Biome>> predicate, Climate.Sampler noiseSampler, LevelReader world) {
+    public Pair<BlockPos, Holder<Biome>> findClosestBiome3d(BlockPos origin, int radius,
+            int horizontalBlockCheckInterval, int verticalBlockCheckInterval, Predicate<Holder<Biome>> predicate,
+            Climate.Sampler noiseSampler, LevelReader world) {
         int minY = world != null ? world.getMinBuildHeight() : LOCATE_MIN_Y;
         int maxY = world != null ? world.getMaxBuildHeight() - 1 : LOCATE_MAX_Y;
         int vStep = Math.max(4, verticalBlockCheckInterval);
@@ -678,8 +692,9 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
     }
 
     @Override
-    public Pair<BlockPos, Holder<Biome>> findBiomeHorizontal(int x, int y, int z, int radius, int blockCheckInterval, Predicate<Holder<Biome>> predicate, RandomSource random, boolean bl, Climate.Sampler noiseSampler) {
-        return locate(x, z, new int[]{y}, radius, blockCheckInterval, predicate, noiseSampler);
+    public Pair<BlockPos, Holder<Biome>> findBiomeHorizontal(int x, int y, int z, int radius, int blockCheckInterval,
+            Predicate<Holder<Biome>> predicate, RandomSource random, boolean bl, Climate.Sampler noiseSampler) {
+        return locate(x, z, new int[] { y }, radius, blockCheckInterval, predicate, noiseSampler);
     }
 
     private static int[] verticalOffsets(int originY, int minY, int maxY, int step) {
@@ -687,18 +702,24 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
         int start = Math.max(minY, Math.min(maxY, originY));
         out.add(start);
         for (int d = step; start - d >= minY || start + d <= maxY; d += step) {
-            if (start - d >= minY) out.add(start - d);
-            if (start + d <= maxY) out.add(start + d);
+            if (start - d >= minY)
+                out.add(start - d);
+            if (start + d <= maxY)
+                out.add(start + d);
         }
         return out.stream().mapToInt(Integer::intValue).toArray();
     }
 
     /**
-     * Bounded square-ring search over getNoiseBiome. Rings are expanded outward and the closest hit
-     * (Euclidean) inside the first ring containing a hit is returned. The number of distinct terrain
-     * tiles touched is capped so a search can never trigger unbounded model inference.
+     * Bounded square-ring search over getNoiseBiome. Rings are expanded outward and
+     * the closest hit
+     * (Euclidean) inside the first ring containing a hit is returned. The number of
+     * distinct terrain
+     * tiles touched is capped so a search can never trigger unbounded model
+     * inference.
      */
-    private Pair<BlockPos, Holder<Biome>> locate(int cx, int cz, int[] ys, int radius, int interval, Predicate<Holder<Biome>> predicate, Climate.Sampler sampler) {
+    private Pair<BlockPos, Holder<Biome>> locate(int cx, int cz, int[] ys, int radius, int interval,
+            Predicate<Holder<Biome>> predicate, Climate.Sampler sampler) {
         int step = Math.max(4, interval);
         int tileShift = Integer.numberOfTrailingZeros(TerrainDiffusionConfig.tileSize());
         Set<Long> tiles = new HashSet<>();
@@ -711,26 +732,41 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
             for (int k = 0; k < points; k++) {
                 int dx, dz;
                 if (r == 0) {
-                    dx = 0; dz = 0;
+                    dx = 0;
+                    dz = 0;
                 } else {
                     int side = 2 * r / step;
                     int s = k / side;
                     int o = (k % side) * step - r;
                     switch (s) {
-                        case 0 -> { dx = o; dz = -r; }
-                        case 1 -> { dx = r; dz = o; }
-                        case 2 -> { dx = -o; dz = r; }
-                        default -> { dx = -r; dz = -o; }
+                        case 0 -> {
+                            dx = o;
+                            dz = -r;
+                        }
+                        case 1 -> {
+                            dx = r;
+                            dz = o;
+                        }
+                        case 2 -> {
+                            dx = -o;
+                            dz = r;
+                        }
+                        default -> {
+                            dx = -r;
+                            dz = -o;
+                        }
                     }
                 }
                 int bx = cx + dx, bz = cz + dz;
                 long tileKey = (((long) (bx >> tileShift)) << 32) ^ ((bz >> tileShift) & 0xffffffffL);
                 if (!tiles.contains(tileKey)) {
-                    if (tiles.size() >= LOCATE_MAX_TILES) continue;
+                    if (tiles.size() >= LOCATE_MAX_TILES)
+                        continue;
                     tiles.add(tileKey);
                 }
                 for (int y : ys) {
-                    Holder<Biome> b = getNoiseBiome(QuartPos.fromBlock(bx), QuartPos.fromBlock(y), QuartPos.fromBlock(bz), sampler);
+                    Holder<Biome> b = getNoiseBiome(QuartPos.fromBlock(bx), QuartPos.fromBlock(y),
+                            QuartPos.fromBlock(bz), sampler);
                     if (b != null && predicate.test(b)) {
                         long d = (long) dx * dx + (long) dz * dz + (long) (y - ys[0]) * (y - ys[0]);
                         if (d < bestDist) {
@@ -742,7 +778,8 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
                     }
                 }
             }
-            if (bestPos != null) return Pair.of(bestPos, bestBiome);
+            if (bestPos != null)
+                return Pair.of(bestPos, bestBiome);
         }
         return null;
     }
