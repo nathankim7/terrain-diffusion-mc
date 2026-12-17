@@ -1,0 +1,983 @@
+package com.github.xandergos.terraindiffusionmc.eval;
+
+import com.github.xandergos.terraindiffusionmc.TerrainDiffusionLifecycle;
+import com.github.xandergos.terraindiffusionmc.pipeline.BiomeClassifier;
+import com.github.xandergos.terraindiffusionmc.pipeline.LocalTerrainProvider;
+import com.github.xandergos.terraindiffusionmc.pipeline.LocalTerrainProvider.HeightmapData;
+import com.github.xandergos.terraindiffusionmc.world.TerrainDiffusionBiomeSource;
+import com.github.xandergos.terraindiffusionmc.world.TerrainDiffusionDensityFunction;
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
+import net.minecraft.SharedConstants;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.core.Holder;
+import net.minecraft.core.LayeredRegistryAccess;
+import net.minecraft.core.QuartPos;
+import net.minecraft.core.Registry;
+import net.minecraft.core.RegistryAccess;
+import net.minecraft.core.particles.ParticleOptions;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.RegistryDataLoader;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.Bootstrap;
+import net.minecraft.commands.Commands;
+import net.minecraft.server.ReloadableServerResources;
+import net.minecraft.server.RegistryLayer;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.packs.PackLocationInfo;
+import net.minecraft.server.packs.PackResources;
+import net.minecraft.server.packs.PackType;
+import net.minecraft.server.packs.PathPackResources;
+import net.minecraft.server.packs.repository.PackSource;
+import net.minecraft.server.packs.repository.ServerPacksSource;
+import net.minecraft.server.packs.resources.CloseableResourceManager;
+import net.minecraft.server.packs.resources.MultiPackResourceManager;
+import net.minecraft.sounds.SoundEvent;
+import net.minecraft.sounds.SoundSource;
+import net.minecraft.util.RandomSource;
+import net.minecraft.util.datafix.DataFixers;
+import net.minecraft.world.DifficultyInstance;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.flag.FeatureFlagSet;
+import net.minecraft.world.flag.FeatureFlags;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.LevelHeightAccessor;
+import net.minecraft.world.level.NoiseColumn;
+import net.minecraft.world.level.StructureManager;
+import net.minecraft.world.level.WorldGenLevel;
+import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.biome.BiomeManager;
+import net.minecraft.world.level.biome.BiomeSource;
+import net.minecraft.world.level.biome.Biomes;
+import net.minecraft.world.level.biome.Climate;
+import net.minecraft.world.level.biome.MultiNoiseBiomeSourceParameterList;
+import net.minecraft.world.level.biome.MultiNoiseBiomeSourceParameterLists;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.border.WorldBorder;
+import net.minecraft.world.Difficulty;
+import net.minecraft.world.level.BlockGetter;
+import net.minecraft.world.level.GameRules;
+import net.minecraft.world.level.chunk.LightChunk;
+import net.minecraft.world.level.chunk.LightChunkGetter;
+import net.minecraft.world.level.chunk.ChunkAccess;
+import net.minecraft.world.level.chunk.ChunkGeneratorStructureState;
+import net.minecraft.world.level.chunk.ChunkSource;
+import net.minecraft.world.level.chunk.ProtoChunk;
+import net.minecraft.world.level.chunk.UpgradeData;
+import net.minecraft.world.level.chunk.status.ChunkStatus;
+import net.minecraft.world.level.dimension.DimensionType;
+import net.minecraft.world.level.dimension.LevelStem;
+import net.minecraft.world.level.entity.EntityTypeTest;
+import net.minecraft.world.level.gameevent.GameEvent;
+import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
+import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
+import net.minecraft.world.level.levelgen.RandomState;
+import net.minecraft.world.level.levelgen.WorldGenerationContext;
+import net.minecraft.world.level.levelgen.WorldOptions;
+import net.minecraft.world.level.levelgen.blending.Blender;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.world.level.levelgen.feature.Feature;
+import net.minecraft.world.level.levelgen.placement.PlacedFeature;
+import net.minecraft.world.level.levelgen.presets.WorldPreset;
+import net.minecraft.world.level.levelgen.structure.Structure;
+import net.minecraft.world.level.levelgen.structure.StructureSet;
+import net.minecraft.world.level.levelgen.structure.StructureStart;
+import net.minecraft.world.level.levelgen.structure.placement.ConcentricRingsStructurePlacement;
+import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplateManager;
+import net.minecraft.world.level.lighting.LevelLightEngine;
+import net.minecraft.world.level.material.Fluid;
+import net.minecraft.world.level.material.FluidState;
+import net.minecraft.world.level.storage.LevelData;
+import net.minecraft.world.level.storage.LevelStorageSource;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.ticks.BlackholeTickAccess;
+import net.minecraft.world.ticks.LevelTickAccess;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.function.Predicate;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * Baseline evaluation & guardrail suite for Minecraft 1.21.1 datapack compatibility
+ * (Biomes, Placed/Configured Features, and Structures) on Terrain Diffusion.
+ */
+public class DatapackCompatEvalTest {
+
+    private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
+    private static boolean bootstrapped = false;
+
+    @BeforeAll
+    static void initMinecraft() {
+        if (!bootstrapped) {
+            SharedConstants.tryDetectVersion();
+            Bootstrap.bootStrap();
+            if (BuiltInRegistries.BIOME_SOURCE.get(TerrainDiffusionLifecycle.TERRAIN_DIFFUSION_ID) == null) {
+                Registry.register(
+                        BuiltInRegistries.BIOME_SOURCE,
+                        TerrainDiffusionLifecycle.TERRAIN_DIFFUSION_ID,
+                        TerrainDiffusionBiomeSource.CODEC
+                );
+            }
+            if (BuiltInRegistries.DENSITY_FUNCTION_TYPE.get(TerrainDiffusionLifecycle.TERRAIN_DIFFUSION_ID) == null) {
+                Registry.register(
+                        BuiltInRegistries.DENSITY_FUNCTION_TYPE,
+                        TerrainDiffusionLifecycle.TERRAIN_DIFFUSION_ID,
+                        TerrainDiffusionDensityFunction.CODEC
+                );
+            }
+            bootstrapped = true;
+        }
+    }
+
+    @AfterEach
+    void cleanupTestProvider() {
+        LocalTerrainProvider.clearTestHeightmapSupplier();
+    }
+
+    @Test
+    void evaluateDatapackCompatibility() throws Exception {
+        LocalTerrainProvider.setTestHeightmapSupplier(DatapackCompatEvalTest::syntheticTerrainTile);
+
+        Path modResourcesRoot = locateCommonResourcesRoot();
+        Path syntheticDatapackRoot = createSyntheticTestDatapack();
+
+        LoadedPacks loaded = loadRegistriesWithPacks(List.of(modResourcesRoot, syntheticDatapackRoot));
+        RegistryAccess.Frozen registries = loaded.registries;
+
+        // Guardrail 1: mod world preset & noise settings must load cleanly
+        Registry<WorldPreset> worldPresets = registries.registryOrThrow(Registries.WORLD_PRESET);
+        WorldPreset tdPreset = worldPresets.get(
+                ResourceLocation.fromNamespaceAndPath("terrain-diffusion-mc", "terrain_diffusion"));
+        assertNotNull(tdPreset, "terrain-diffusion-mc:terrain_diffusion world preset must load");
+
+        Registry<NoiseGeneratorSettings> noiseSettingsReg = registries.registryOrThrow(Registries.NOISE_SETTINGS);
+        Holder<NoiseGeneratorSettings> tdNoiseSettings = noiseSettingsReg.getHolderOrThrow(
+                ResourceKey.create(Registries.NOISE_SETTINGS,
+                        ResourceLocation.fromNamespaceAndPath("terrain-diffusion-mc", "terrain_diffusion")));
+
+        Registry<Biome> biomeRegistry = registries.registryOrThrow(Registries.BIOME);
+        Registry<MultiNoiseBiomeSourceParameterList> paramListReg =
+                registries.registryOrThrow(Registries.MULTI_NOISE_BIOME_SOURCE_PARAMETER_LIST);
+        MultiNoiseBiomeSourceParameterList overworldParams =
+                paramListReg.getOrThrow(MultiNoiseBiomeSourceParameterLists.OVERWORLD);
+
+        Set<ResourceLocation> vanillaOverworldBiomes = new HashSet<>();
+        for (var entry : overworldParams.parameters().values()) {
+            entry.getSecond().unwrapKey().ifPresent(k -> {
+                if ("minecraft".equals(k.location().getNamespace())) {
+                    vanillaOverworldBiomes.add(k.location());
+                }
+            });
+        }
+        assertTrue(vanillaOverworldBiomes.size() >= 45,
+                "Expected >=45 vanilla overworld biomes, got " + vanillaOverworldBiomes.size());
+
+        LevelStem overworldStem = tdPreset.overworld().orElseThrow();
+        BiomeSource biomeSource = overworldStem.generator().getBiomeSource();
+        assertInstanceOf(TerrainDiffusionBiomeSource.class, biomeSource,
+                "Overworld generator must use TerrainDiffusionBiomeSource");
+
+        // --- METRIC 1: Biome Compatibility ---
+        Set<ResourceLocation> possibleBiomeIds = new HashSet<>();
+        for (Holder<Biome> h : biomeSource.possibleBiomes()) {
+            h.unwrapKey().ifPresent(k -> possibleBiomeIds.add(k.location()));
+        }
+
+        Climate.Sampler climateSampler = Climate.empty();
+        Set<ResourceLocation> generatedBiomeIds = new HashSet<>();
+        int[] testYs = {-32, 16, 64, 140, 260};
+        for (int gx = -2048; gx < 2048; gx += 64) {
+            for (int gz = -2048; gz < 2048; gz += 64) {
+                for (int y : testYs) {
+                    Holder<Biome> b = biomeSource.getNoiseBiome(
+                            QuartPos.fromBlock(gx), QuartPos.fromBlock(y), QuartPos.fromBlock(gz), climateSampler);
+                    if (b != null) {
+                        b.unwrapKey().ifPresent(k -> generatedBiomeIds.add(k.location()));
+                    }
+                }
+            }
+        }
+
+        long vanillaInPossible = vanillaOverworldBiomes.stream().filter(possibleBiomeIds::contains).count();
+        long vanillaGenerated = vanillaOverworldBiomes.stream().filter(generatedBiomeIds::contains).count();
+        double biomeVanillaPossibleCov = (double) vanillaInPossible / vanillaOverworldBiomes.size();
+        double biomeVanillaGenCov = (double) vanillaGenerated / vanillaOverworldBiomes.size();
+
+        List<ResourceLocation> customBiomes = List.of(
+                ResourceLocation.fromNamespaceAndPath("testpack", "alpine_tundra"),
+                ResourceLocation.fromNamespaceAndPath("testpack", "redwood_forest"),
+                ResourceLocation.fromNamespaceAndPath("testpack", "tropical_atoll")
+        );
+        long customInPossible = customBiomes.stream().filter(possibleBiomeIds::contains).count();
+        long customGenerated = customBiomes.stream().filter(generatedBiomeIds::contains).count();
+        double biomeCustomScore = 0.5 * ((double) customInPossible / customBiomes.size())
+                + 0.5 * ((double) customGenerated / customBiomes.size());
+
+        // Check vanilla biome overrides:
+        // 1) testpack overrides minecraft:plains temperature=0.95 & sky_color=1234567
+        // 2) vanilla minecraft:grove should NOT be shadowed by a mod override breaking vanilla grove properties
+        Biome overriddenPlains = biomeRegistry.get(Biomes.PLAINS);
+        boolean overridePlainsApplied = overriddenPlains != null
+                && Math.abs(overriddenPlains.getBaseTemperature() - 0.95f) < 1e-3f;
+        Biome groveBiome = biomeRegistry.get(Biomes.GROVE);
+        boolean grovePreserved = groveBiome != null && groveBiome.hasPrecipitation()
+                && groveBiome.getBaseTemperature() < 0.5f;
+        double biomeOverrideScore = ((overridePlainsApplied ? 1.0 : 0.0) + (grovePreserved ? 1.0 : 0.0)) / 2.0;
+
+        Holder<Biome> customHolder = biomeRegistry.getHolderOrThrow(
+                ResourceKey.create(Registries.BIOME, customBiomes.get(0)));
+        var foundPlains = biomeSource.findBiomeHorizontal(
+                0, 64, 0, 2048, 32, h -> h.is(Biomes.PLAINS), RandomSource.create(42L), true, climateSampler);
+        var foundDesert = biomeSource.findBiomeHorizontal(
+                0, 64, 0, 2048, 32, h -> h.is(Biomes.DESERT), RandomSource.create(42L), true, climateSampler);
+        var foundCustom = biomeSource.findBiomeHorizontal(
+                0, 64, 0, 2048, 32, h -> h.equals(customHolder), RandomSource.create(42L), true, climateSampler);
+        var found3d = biomeSource.findClosestBiome3d(
+                new BlockPos(0, 64, 0), 1024, 32, 32, h -> h.is(Biomes.DESERT), climateSampler, null);
+        double biomeLocateScore = ((foundPlains != null ? 1.0 : 0.0)
+                + (foundDesert != null ? 1.0 : 0.0)
+                + (foundCustom != null ? 1.0 : 0.0)
+                + (found3d != null ? 1.0 : 0.0)) / 4.0;
+
+        // --- Guardrail 2: DensityFunction & Chunk Noise ---
+        NoiseBasedChunkGenerator generator = (NoiseBasedChunkGenerator) overworldStem.generator();
+        RandomState randomState = RandomState.create(
+                tdNoiseSettings.value(), registries.lookupOrThrow(Registries.NOISE), 12345L);
+        LevelHeightAccessor heightAccessor = LevelHeightAccessor.create(
+                overworldStem.type().value().minY(), overworldStem.type().value().height());
+
+        int baseHeight = generator.getBaseHeight(100, 100, Heightmap.Types.WORLD_SURFACE_WG, heightAccessor, randomState);
+        assertTrue(baseHeight > 63 && baseHeight < 450,
+                "Expected positive terrain baseHeight at (100, 100), got " + baseHeight);
+
+        NoiseColumn col = generator.getBaseColumn(100, 100, heightAccessor, randomState);
+        assertNotNull(col);
+        assertFalse(col.getBlock(overworldStem.type().value().minY() + 1).isAir(),
+                "Expected solid block near bottom of column");
+
+        // --- METRIC 2: Surface Rules & Placed/Configured Feature Compatibility ---
+        // Test real ChunkGenerator.applyBiomeDecoration + individual PlacedFeature.placeWithBiomeCheck
+        // across multiple chunks covering forest, plains, desert, taiga, and custom datapack biomes.
+        List<ChunkPos> probeChunks = findProbeChunks(biomeSource, climateSampler);
+        int chunksDecoratedCleanly = 0;
+        int totalPlacedBlocksDelta = 0;
+        Map<ResourceLocation, Boolean> featureResults = new LinkedHashMap<>();
+        List<ResourceLocation> featuresToTest = List.of(
+                ResourceLocation.withDefaultNamespace("trees_birch_and_oak"),
+                ResourceLocation.withDefaultNamespace("trees_plains"),
+                ResourceLocation.withDefaultNamespace("trees_taiga"),
+                ResourceLocation.withDefaultNamespace("patch_grass_forest"),
+                ResourceLocation.withDefaultNamespace("ore_iron_middle"),
+                ResourceLocation.withDefaultNamespace("ore_diamond"),
+                ResourceLocation.withDefaultNamespace("disk_sand"),
+                ResourceLocation.withDefaultNamespace("freeze_top_layer"),
+                ResourceLocation.fromNamespaceAndPath("testpack", "custom_oak_tree"),
+                ResourceLocation.fromNamespaceAndPath("testpack", "custom_boulder")
+        );
+        for (ResourceLocation f : featuresToTest) {
+            featureResults.put(f, false);
+        }
+
+        Registry<PlacedFeature> placedFeatureReg = registries.registryOrThrow(Registries.PLACED_FEATURE);
+        for (ChunkPos cp : probeChunks) {
+            ProtoChunk testChunk = new ProtoChunk(
+                    cp,
+                    UpgradeData.EMPTY,
+                    heightAccessor,
+                    registries.registryOrThrow(Registries.BIOME),
+                    null);
+            ChunkWorldGenLevel worldGenLevel = new ChunkWorldGenLevel(
+                    testChunk, registries, overworldStem.type().value(), biomeSource, 12345L, generator.getSeaLevel());
+            StructureManager noStructures = new StructureManager(
+                    worldGenLevel, new WorldOptions(12345L, false, false), null);
+            populateSurfaceChunk(
+                    generator, randomState, registries, heightAccessor, noStructures, testChunk);
+
+            // Count surface non-air/non-stone blocks before decoration
+            int beforeBlocks = countNonBaseBlocks(testChunk);
+            try {
+                generator.applyBiomeDecoration(worldGenLevel, testChunk, noStructures);
+                chunksDecoratedCleanly++;
+            } catch (Exception e) {
+                System.out.println("DECORATION_ERR chunk=" + cp + " err=" + e);
+            }
+            int afterBlocks = countNonBaseBlocks(testChunk);
+            totalPlacedBlocksDelta += Math.abs(afterBlocks - beforeBlocks);
+
+            BlockPos origin = cp.getWorldPosition();
+            for (ResourceLocation featId : featuresToTest) {
+                if (Boolean.TRUE.equals(featureResults.get(featId))) continue;
+                PlacedFeature pf = placedFeatureReg.get(featId);
+                if (pf == null) continue;
+                // Check if chunk's center surface biome includes this feature (for biome-filtered features)
+                int sy = testChunk.getHeight(Heightmap.Types.WORLD_SURFACE_WG, 8, 8);
+                Holder<Biome> centerBiome = testChunk.getNoiseBiome(
+                        QuartPos.fromBlock(origin.getX() + 8),
+                        QuartPos.fromBlock(Math.max(heightAccessor.getMinBuildHeight(), sy)),
+                        QuartPos.fromBlock(origin.getZ() + 8));
+                boolean inBiome = centerBiome.value().getGenerationSettings().features().stream()
+                        .anyMatch(step -> step.stream().anyMatch(h -> h.value() == pf));
+                if (!inBiome) continue;
+                try {
+                    boolean placed = pf.placeWithBiomeCheck(
+                            worldGenLevel, generator, RandomSource.create(12345L + featId.hashCode()), origin);
+                    if (placed) {
+                        featureResults.put(featId, true);
+                    }
+                } catch (Exception e) {
+                    System.out.println("FEATURE_ERR " + featId + " err=" + e);
+                }
+            }
+        }
+
+        int featuresPlacedSuccess = (int) featureResults.values().stream().filter(Boolean::booleanValue).count();
+        double featurePlacementScore = (double) featuresPlacedSuccess / featuresToTest.size();
+        double chunkDecorationScore = probeChunks.isEmpty() ? 0.0 : (double) chunksDecoratedCleanly / probeChunks.size();
+        double featureScore = 0.7 * featurePlacementScore + 0.3 * chunkDecorationScore;
+
+        // --- METRIC 3: Structure Compatibility ---
+        Registry<Structure> structureReg = registries.registryOrThrow(Registries.STRUCTURE);
+        Registry<StructureSet> structureSetReg = registries.registryOrThrow(Registries.STRUCTURE_SET);
+        ChunkGeneratorStructureState structureState = generator.createState(
+                registries.lookupOrThrow(Registries.STRUCTURE_SET), randomState, 12345L);
+        structureState.ensureStructuresGenerated();
+
+        Set<ResourceLocation> scheduledStructures = new HashSet<>();
+        for (Holder<StructureSet> ssHolder : structureState.possibleStructureSets()) {
+            for (StructureSet.StructureSelectionEntry entry : ssHolder.value().structures()) {
+                entry.structure().unwrapKey().ifPresent(k -> scheduledStructures.add(k.location()));
+            }
+        }
+        System.out.println("SCHEDULED_STRUCTURES_COUNT=" + scheduledStructures.size() + " sample=" + scheduledStructures.stream().limit(10).toList());
+        System.out.println("POSSIBLE_BIOMES_COUNT=" + possibleBiomeIds.size() + " hasPlains=" + possibleBiomeIds.contains(ResourceLocation.withDefaultNamespace("plains")));
+
+        List<ResourceLocation> targetStructures = List.of(
+                ResourceLocation.withDefaultNamespace("village_plains"),
+                ResourceLocation.withDefaultNamespace("pillager_outpost"),
+                ResourceLocation.withDefaultNamespace("ruined_portal"),
+                ResourceLocation.withDefaultNamespace("stronghold"),
+                ResourceLocation.withDefaultNamespace("desert_pyramid"),
+                ResourceLocation.withDefaultNamespace("igloo"),
+                ResourceLocation.withDefaultNamespace("ancient_city"),
+                ResourceLocation.withDefaultNamespace("trail_ruins"),
+                ResourceLocation.fromNamespaceAndPath("testpack", "custom_watchtower")
+        );
+
+        Path tempLevelRoot = Files.createTempDirectory("td-eval-level");
+        LevelStorageSource.LevelStorageAccess levelAccess =
+                LevelStorageSource.createDefault(tempLevelRoot).createAccess("eval");
+        StructureTemplateManager templateManager = new StructureTemplateManager(
+                loaded.resourceManager,
+                levelAccess,
+                DataFixers.getDataFixer(),
+                registries.lookupOrThrow(Registries.BLOCK));
+
+        int structuresScheduled = 0;
+        int structuresGenerated = 0;
+        for (ResourceLocation structId : targetStructures) {
+            if (scheduledStructures.contains(structId)) {
+                structuresScheduled++;
+            }
+            Structure struct = structureReg.get(structId);
+            if (struct != null) {
+                boolean generated = false;
+                for (int cx = -24; cx <= 24 && !generated; cx += 6) {
+                    for (int cz = -24; cz <= 24 && !generated; cz += 6) {
+                        ChunkPos cp = new ChunkPos(cx, cz);
+                        try {
+                            StructureStart start = struct.generate(
+                                    registries,
+                                    generator,
+                                    biomeSource,
+                                    randomState,
+                                    templateManager,
+                                    12345L,
+                                    cp,
+                                    0,
+                                    heightAccessor,
+                                    b -> struct.biomes().contains(b)
+                            );
+                            if (start != null && start.isValid() && !start.getPieces().isEmpty()) {
+                                generated = true;
+                            }
+                        } catch (Exception ignored) {
+                        }
+                    }
+                }
+                if (generated) {
+                    structuresGenerated++;
+                }
+            }
+        }
+
+        boolean strongholdRingFound = false;
+        Holder<StructureSet> strongholdSet = structureSetReg.getHolderOrThrow(
+                ResourceKey.create(Registries.STRUCTURE_SET, ResourceLocation.withDefaultNamespace("strongholds")));
+        if (strongholdSet.value().placement() instanceof ConcentricRingsStructurePlacement rings) {
+            List<ChunkPos> ringPositions = structureState.getRingPositionsFor(rings);
+            strongholdRingFound = ringPositions != null && !ringPositions.isEmpty();
+        }
+
+        double structureScheduleScore = (double) structuresScheduled / targetStructures.size();
+        double structureGenerateScore = (double) structuresGenerated / targetStructures.size();
+        double structureScore = 0.4 * structureScheduleScore + 0.5 * structureGenerateScore
+                + 0.1 * (strongholdRingFound ? 1.0 : 0.0);
+
+        double biomeScore = 0.35 * biomeVanillaGenCov
+                + 0.25 * biomeCustomScore
+                + 0.20 * biomeLocateScore
+                + 0.20 * biomeOverrideScore;
+
+        double overallScore = 0.40 * biomeScore + 0.25 * featureScore + 0.35 * structureScore;
+
+        Map<String, Object> metrics = new LinkedHashMap<>();
+        metrics.put("overall_compat_score", round4(overallScore));
+        metrics.put("biome_score", round4(biomeScore));
+        metrics.put("biome_vanilla_possible_cov", round4(biomeVanillaPossibleCov));
+        metrics.put("biome_vanilla_gen_cov", round4(biomeVanillaGenCov));
+        metrics.put("biome_custom_score", round4(biomeCustomScore));
+        metrics.put("biome_locate_score", round4(biomeLocateScore));
+        metrics.put("biome_override_score", round4(biomeOverrideScore));
+        metrics.put("feature_score", round4(featureScore));
+        metrics.put("structure_score", round4(structureScore));
+        metrics.put("structure_schedule_score", round4(structureScheduleScore));
+        metrics.put("structure_generate_score", round4(structureGenerateScore));
+        metrics.put("stronghold_ring_found", strongholdRingFound ? 1 : 0);
+        metrics.put("vanilla_overworld_total", vanillaOverworldBiomes.size());
+        metrics.put("vanilla_possible_count", vanillaInPossible);
+        metrics.put("vanilla_generated_count", vanillaGenerated);
+        metrics.put("custom_possible_count", customInPossible);
+        metrics.put("custom_generated_count", customGenerated);
+        metrics.put("features_placed_count", featuresPlacedSuccess);
+        metrics.put("structures_scheduled_count", structuresScheduled);
+        metrics.put("structures_generated_count", structuresGenerated);
+
+        Path metricsOut = Path.of("build/eval-metrics.json");
+        Files.createDirectories(metricsOut.getParent());
+        Files.writeString(metricsOut, GSON.toJson(metrics), StandardCharsets.UTF_8);
+        System.out.println("EVAL_METRICS_JSON=" + GSON.toJson(metrics).replace("\n", " "));
+
+        levelAccess.close();
+        loaded.resourceManager.close();
+    }
+
+    private static double round4(double v) {
+        return Math.round(v * 10000.0) / 10000.0;
+    }
+
+    private static void populateSurfaceChunk(
+            NoiseBasedChunkGenerator generator,
+            RandomState randomState,
+            RegistryAccess registries,
+            LevelHeightAccessor heightAccessor,
+            StructureManager structureManager,
+            ProtoChunk chunk
+    ) {
+        generator.createBiomes(randomState, Blender.empty(), structureManager, chunk).join();
+        generator.fillFromNoise(Blender.empty(), randomState, structureManager, chunk).join();
+        BiomeManager biomeManager = new BiomeManager(
+                (qx, qy, qz) -> generator.getBiomeSource().getNoiseBiome(qx, qy, qz, randomState.sampler()),
+                12345L);
+        generator.buildSurface(
+                chunk,
+                new WorldGenerationContext(generator, heightAccessor),
+                randomState,
+                structureManager,
+                biomeManager,
+                registries.registryOrThrow(Registries.BIOME),
+                Blender.empty());
+        Heightmap.primeHeightmaps(chunk, ChunkStatus.SURFACE.heightmapsAfter());
+        chunk.setPersistedStatus(ChunkStatus.SURFACE);
+    }
+
+    /**
+     * Minimal WorldGenLevel backed by a single ProtoChunk for fast feature placement verification.
+     */
+    private static final class ChunkWorldGenLevel implements WorldGenLevel {
+        private final ProtoChunk chunk;
+        private final Map<ChunkPos, ProtoChunk> chunkCache = new HashMap<>();
+        private final RegistryAccess registries;
+        private final DimensionType dimensionType;
+        private final BiomeManager biomeManager;
+        private final long seed;
+        private final int seaLevel;
+        private final Map<BlockPos, BlockState> extraBlocks = new HashMap<>();
+
+        private final LevelLightEngine lightEngine;
+        private final LevelData levelData;
+
+        ChunkWorldGenLevel(
+                ProtoChunk chunk,
+                RegistryAccess registries,
+                DimensionType dimensionType,
+                BiomeSource biomeSource,
+                long seed,
+                int seaLevel
+        ) {
+            this.chunk = chunk;
+            this.chunkCache.put(chunk.getPos(), chunk);
+            this.registries = registries;
+            this.dimensionType = dimensionType;
+            this.biomeManager = new BiomeManager(
+                    (qx, qy, qz) -> biomeSource.getNoiseBiome(qx, qy, qz, Climate.empty()), seed);
+            this.seed = seed;
+            this.seaLevel = seaLevel;
+            this.lightEngine = new LevelLightEngine(new LightChunkGetter() {
+                @Override public LightChunk getChunkForLighting(int x, int z) { return chunkFor(x, z); }
+                @Override public BlockGetter getLevel() { return ChunkWorldGenLevel.this; }
+            }, false, false);
+            GameRules rules = new GameRules();
+            this.levelData = new LevelData() {
+                @Override public BlockPos getSpawnPos() { return BlockPos.ZERO; }
+                @Override public float getSpawnAngle() { return 0f; }
+                @Override public long getGameTime() { return 0L; }
+                @Override public long getDayTime() { return 0L; }
+                @Override public boolean isThundering() { return false; }
+                @Override public boolean isRaining() { return false; }
+                @Override public void setRaining(boolean r) {}
+                @Override public boolean isHardcore() { return false; }
+                @Override public GameRules getGameRules() { return rules; }
+                @Override public Difficulty getDifficulty() { return Difficulty.NORMAL; }
+                @Override public boolean isDifficultyLocked() { return false; }
+            };
+        }
+
+        private ProtoChunk chunkFor(int cx, int cz) {
+            ChunkPos pos = new ChunkPos(cx, cz);
+            return chunkCache.computeIfAbsent(pos, p -> {
+                ProtoChunk neighbor = new ProtoChunk(
+                        p, UpgradeData.EMPTY, chunk, registries.registryOrThrow(Registries.BIOME), null);
+                neighbor.fillBiomesFromNoise(
+                        (qx, qy, qz, s) -> biomeManager.getNoiseBiomeAtQuart(qx, qy, qz), Climate.empty());
+                neighbor.setPersistedStatus(ChunkStatus.SURFACE);
+                return neighbor;
+            });
+        }
+
+        private boolean inChunk(BlockPos pos) {
+            ChunkPos cp = chunk.getPos();
+            return (pos.getX() >> 4) == cp.x && (pos.getZ() >> 4) == cp.z;
+        }
+
+        @Override public long getSeed() { return seed; }
+        @Override public int getSeaLevel() { return seaLevel; }
+        @Override public DimensionType dimensionType() { return dimensionType; }
+        @Override public RegistryAccess registryAccess() { return registries; }
+        @Override public FeatureFlagSet enabledFeatures() { return FeatureFlags.DEFAULT_FLAGS; }
+        @Override public int getMinBuildHeight() { return chunk.getMinBuildHeight(); }
+        @Override public int getHeight() { return chunk.getHeight(); }
+        @Override public boolean isClientSide() { return false; }
+        @Override public BiomeManager getBiomeManager() { return biomeManager; }
+
+        @Override
+        public Holder<Biome> getUncachedNoiseBiome(int qx, int qy, int qz) {
+            return biomeManager.getNoiseBiomeAtQuart(qx, qy, qz);
+        }
+
+        @Override
+        public BlockState getBlockState(BlockPos pos) {
+            if (pos.getY() < getMinBuildHeight() || pos.getY() >= getMaxBuildHeight()) {
+                return Blocks.AIR.defaultBlockState();
+            }
+            return chunkFor(pos.getX() >> 4, pos.getZ() >> 4).getBlockState(pos);
+        }
+
+        @Override
+        public FluidState getFluidState(BlockPos pos) {
+            return getBlockState(pos).getFluidState();
+        }
+
+        @Override
+        public boolean setBlock(BlockPos pos, BlockState state, int flags, int recursionLeft) {
+            if (pos.getY() < getMinBuildHeight() || pos.getY() >= getMaxBuildHeight()) return false;
+            chunkFor(pos.getX() >> 4, pos.getZ() >> 4).setBlockState(pos, state, false);
+            return true;
+        }
+
+        @Override
+        public boolean removeBlock(BlockPos pos, boolean isMoving) {
+            return setBlock(pos, Blocks.AIR.defaultBlockState(), 3, 512);
+        }
+
+        @Override
+        public boolean destroyBlock(BlockPos pos, boolean dropBlock, Entity entity, int recursionLeft) {
+            return removeBlock(pos, false);
+        }
+
+        @Override
+        public int getHeight(Heightmap.Types type, int x, int z) {
+            if ((x >> 4) == chunk.getPos().x && (z >> 4) == chunk.getPos().z) {
+                return chunk.getHeight(type, x & 15, z & 15) + 1;
+            }
+            return seaLevel + 1;
+        }
+
+        @Override public boolean ensureCanWrite(BlockPos pos) { return true; }
+        @Override public boolean isStateAtPosition(BlockPos pos, Predicate<BlockState> p) { return p.test(getBlockState(pos)); }
+        @Override public boolean isFluidAtPosition(BlockPos pos, Predicate<FluidState> p) { return p.test(getFluidState(pos)); }
+        @Override public ChunkAccess getChunk(int x, int z, ChunkStatus status, boolean nonnull) { return chunkFor(x, z); }
+        @Override public boolean hasChunk(int x, int z) {
+            return Math.abs(x - chunk.getPos().x) <= 2 && Math.abs(z - chunk.getPos().z) <= 2;
+        }
+        @Override public ChunkSource getChunkSource() { return null; }
+        @Override public ServerLevel getLevel() { return null; }
+        @Override public MinecraftServer getServer() { return null; }
+        @Override public LevelData getLevelData() { return levelData; }
+        @Override public DifficultyInstance getCurrentDifficultyAt(BlockPos pos) { return new DifficultyInstance(Difficulty.NORMAL, 0L, 0L, 0f); }
+        @Override public LevelLightEngine getLightEngine() { return lightEngine; }
+        @Override public BlockEntity getBlockEntity(BlockPos pos) { return null; }
+        @Override public WorldBorder getWorldBorder() { return new WorldBorder(); }
+        @Override public RandomSource getRandom() { return RandomSource.create(seed); }
+        @Override public LevelTickAccess<Block> getBlockTicks() { return BlackholeTickAccess.emptyLevelList(); }
+        @Override public LevelTickAccess<Fluid> getFluidTicks() { return BlackholeTickAccess.emptyLevelList(); }
+        @Override public float getShade(Direction dir, boolean shade) { return 1.0f; }
+        @Override public int getSkyDarken() { return 0; }
+        @Override public boolean addFreshEntity(Entity entity) { return true; }
+        @Override public void playSound(Player p, BlockPos pos, SoundEvent s, SoundSource src, float v, float pitch) {}
+        @Override public void addParticle(ParticleOptions p, double x, double y, double z, double vx, double vy, double vz) {}
+        @Override public void levelEvent(Player p, int type, BlockPos pos, int data) {}
+        @Override public void gameEvent(Holder<GameEvent> e, Vec3 pos, GameEvent.Context ctx) {}
+        @Override public <T extends Entity> List<T> getEntities(EntityTypeTest<Entity, T> t, AABB box, Predicate<? super T> p) { return List.of(); }
+        @Override public List<Entity> getEntities(Entity except, AABB box, Predicate<? super Entity> p) { return List.of(); }
+        @Override public List<Player> players() { return List.of(); }
+        @Override public long nextSubTickCount() { return 0; }
+    }
+
+    /**
+     * Deterministic synthetic terrain tile covering oceans, beaches, plains, forests,
+     * deserts, badlands, jungles, swamps, snowy plains, taiga, and alpine peaks.
+     */
+    private static HeightmapData syntheticTerrainTile(int i1, int j1, int i2, int j2) {
+        int H = i2 - i1;
+        int W = j2 - j1;
+        float[] elev = new float[H * W];
+        float[] elevPadded = new float[(H + 2) * (W + 2)];
+        float[] climate = new float[5 * H * W];
+
+        for (int r = -1; r <= H; r++) {
+            for (int c = -1; c <= W; c++) {
+                int z = i1 + r;
+                int x = j1 + c;
+                float e = (float) (400.0 * Math.sin(x / 600.0) + 400.0 * Math.cos(z / 600.0));
+                if (x > 900 || z > 900) {
+                    e += 2600.0f;
+                } else if (x < -900) {
+                    e -= 600.0f;
+                }
+                elevPadded[(r + 1) * (W + 2) + (c + 1)] = e;
+                if (r >= 0 && r < H && c >= 0 && c < W) {
+                    int idx = r * W + c;
+                    elev[idx] = e;
+                    float temp = (float) (10.0 + 22.0 * Math.sin(x / 500.0));
+                    float tSeason = (float) (450.0 + 300.0 * Math.cos(z / 700.0));
+                    float precip = (float) Math.max(20.0, 1000.0 + 1100.0 * Math.sin(z / 450.0));
+                    float pCv = 45.0f;
+                    climate[idx] = temp;
+                    climate[H * W + idx] = tSeason;
+                    climate[2 * H * W + idx] = precip;
+                    climate[3 * H * W + idx] = pCv;
+                    climate[4 * H * W + idx] = -0.006f;
+                }
+            }
+        }
+
+        short[] biomeFlat = BiomeClassifier.classify(elev, climate, i1, j1, elevPadded, H, W, 15.0f);
+        short[][] hm = new short[H][W];
+        short[][] bm = new short[H][W];
+        for (int r = 0; r < H; r++) {
+            for (int c = 0; c < W; c++) {
+                hm[r][c] = (short) Math.max(-32768, Math.min(32767, (int) Math.floor(elev[r * W + c])));
+                bm[r][c] = biomeFlat[r * W + c];
+            }
+        }
+        return new HeightmapData(hm, bm, W, H);
+    }
+
+    private static Path locateCommonResourcesRoot() {
+        List<Path> candidates = List.of(
+                Path.of("../common/src/main/resources"),
+                Path.of("common/src/main/resources")
+        );
+        for (Path p : candidates) {
+            if (Files.isDirectory(p.resolve("data/terrain-diffusion-mc"))) {
+                return p.toAbsolutePath().normalize();
+            }
+        }
+        throw new IllegalStateException("Could not locate common/src/main/resources from " + Path.of("").toAbsolutePath());
+    }
+
+    private static Path createSyntheticTestDatapack() throws IOException {
+        Path root = Files.createTempDirectory("td-test-datapack");
+        writeJson(root.resolve("pack.mcmeta"), """
+                {
+                  "pack": {
+                    "pack_format": 48,
+                    "description": "Synthetic 1.21.1 compatibility test datapack"
+                  }
+                }
+                """);
+
+        writeJson(root.resolve("data/minecraft/worldgen/biome/plains.json"), """
+                {
+                  "has_precipitation": true,
+                  "temperature": 0.95,
+                  "downfall": 0.4,
+                  "effects": {
+                    "sky_color": 1234567,
+                    "fog_color": 12638463,
+                    "water_color": 4159204,
+                    "water_fog_color": 329011
+                  },
+                  "carvers": {},
+                  "features": [
+                    [], [], [], [], [], [], [], [], [],
+                    ["testpack:custom_oak_tree", "testpack:custom_boulder"]
+                  ],
+                  "spawners": {},
+                  "spawn_costs": {}
+                }
+                """);
+
+        for (String[] spec : new String[][]{
+                {"alpine_tundra", "false", "-0.6", "0.2"},
+                {"redwood_forest", "true", "0.55", "0.85"},
+                {"tropical_atoll", "true", "1.4", "0.9"}
+        }) {
+            writeJson(root.resolve("data/testpack/worldgen/biome/" + spec[0] + ".json"), String.format("""
+                    {
+                      "has_precipitation": %s,
+                      "temperature": %s,
+                      "downfall": %s,
+                      "effects": {
+                        "sky_color": 7907327,
+                        "fog_color": 12638463,
+                        "water_color": 4159204,
+                        "water_fog_color": 329011
+                      },
+                      "carvers": {},
+                      "features": [
+                        [], [], [], [], [], [], [], [], [],
+                        ["testpack:custom_oak_tree", "testpack:custom_boulder"]
+                      ],
+                      "spawners": {},
+                      "spawn_costs": {}
+                    }
+                    """, spec[1], spec[2], spec[3]));
+        }
+
+        writeJson(root.resolve("data/minecraft/tags/worldgen/biome/is_overworld.json"), """
+                {
+                  "replace": false,
+                  "values": [
+                    "testpack:alpine_tundra",
+                    "testpack:redwood_forest",
+                    "testpack:tropical_atoll"
+                  ]
+                }
+                """);
+        writeJson(root.resolve("data/testpack/tags/worldgen/biome/has_watchtower.json"), """
+                {
+                  "values": [
+                    "minecraft:plains",
+                    "testpack:alpine_tundra",
+                    "testpack:redwood_forest"
+                  ]
+                }
+                """);
+
+        writeJson(root.resolve("data/testpack/worldgen/configured_feature/custom_oak_tree.json"), """
+                {
+                  "type": "minecraft:tree",
+                  "config": {
+                    "ignore_vines": true,
+                    "force_dirt": false,
+                    "minimum_size": {"type": "minecraft:two_layers_feature_size", "limit": 1, "lower_size": 0, "upper_size": 1},
+                    "dirt_provider": {"type": "minecraft:simple_state_provider", "state": {"Name": "minecraft:dirt"}},
+                    "trunk_provider": {"type": "minecraft:simple_state_provider", "state": {"Name": "minecraft:oak_log", "Properties": {"axis": "y"}}},
+                    "foliage_provider": {"type": "minecraft:simple_state_provider", "state": {"Name": "minecraft:oak_leaves", "Properties": {"distance": "7", "persistent": "false", "waterlogged": "false"}}},
+                    "trunk_placer": {"type": "minecraft:straight_trunk_placer", "base_height": 4, "height_rand_a": 2, "height_rand_b": 0},
+                    "foliage_placer": {"type": "minecraft:blob_foliage_placer", "radius": 2, "offset": 0, "height": 3},
+                    "decorators": []
+                  }
+                }
+                """);
+        writeJson(root.resolve("data/testpack/worldgen/placed_feature/custom_oak_tree.json"), """
+                {
+                  "feature": "testpack:custom_oak_tree",
+                  "placement": [
+                    {"type": "minecraft:count", "count": 2},
+                    {"type": "minecraft:in_square"},
+                    {"type": "minecraft:surface_water_depth_filter", "max_water_depth": 0},
+                    {"type": "minecraft:heightmap", "heightmap": "OCEAN_FLOOR"},
+                    {"type": "minecraft:biome"}
+                  ]
+                }
+                """);
+        writeJson(root.resolve("data/testpack/worldgen/configured_feature/custom_boulder.json"), """
+                {
+                  "type": "minecraft:forest_rock",
+                  "config": {
+                    "state": {"Name": "minecraft:mossy_cobblestone"}
+                  }
+                }
+                """);
+        writeJson(root.resolve("data/testpack/worldgen/placed_feature/custom_boulder.json"), """
+                {
+                  "feature": "testpack:custom_boulder",
+                  "placement": [
+                    {"type": "minecraft:rarity_filter", "chance": 2},
+                    {"type": "minecraft:in_square"},
+                    {"type": "minecraft:heightmap", "heightmap": "WORLD_SURFACE_WG"},
+                    {"type": "minecraft:biome"}
+                  ]
+                }
+                """);
+
+        writeJson(root.resolve("data/testpack/worldgen/template_pool/watchtower.json"), """
+                {
+                  "fallback": "minecraft:empty",
+                  "elements": [
+                    {
+                      "weight": 1,
+                      "element": {
+                        "element_type": "minecraft:single_pool_element",
+                        "projection": "rigid",
+                        "location": "minecraft:village/plains/houses/plains_small_house_1",
+                        "processors": "minecraft:empty"
+                      }
+                    }
+                  ]
+                }
+                """);
+        writeJson(root.resolve("data/testpack/worldgen/structure/custom_watchtower.json"), """
+                {
+                  "type": "minecraft:jigsaw",
+                  "biomes": "#testpack:has_watchtower",
+                  "step": "surface_structures",
+                  "spawn_overrides": {},
+                  "terrain_adaptation": "beard_thin",
+                  "start_pool": "testpack:watchtower",
+                  "size": 1,
+                  "start_height": {"absolute": 0},
+                  "project_start_to_heightmap": "WORLD_SURFACE_WG",
+                  "max_distance_from_center": 64,
+                  "use_expansion_hack": false
+                }
+                """);
+        writeJson(root.resolve("data/testpack/worldgen/structure_set/custom_watchtowers.json"), """
+                {
+                  "structures": [
+                    {"structure": "testpack:custom_watchtower", "weight": 1}
+                  ],
+                  "placement": {
+                    "type": "minecraft:random_spread",
+                    "salt": 987654321,
+                    "spacing": 12,
+                    "separation": 4
+                  }
+                }
+                """);
+
+        return root;
+    }
+
+    private static void writeJson(Path path, String content) throws IOException {
+        Files.createDirectories(path.getParent());
+        Files.writeString(path, content, StandardCharsets.UTF_8);
+    }
+
+    private record LoadedPacks(RegistryAccess.Frozen registries, CloseableResourceManager resourceManager) {}
+
+    private static List<ChunkPos> findProbeChunks(BiomeSource biomeSource, Climate.Sampler sampler) {
+        Map<ResourceLocation, ChunkPos> byBiome = new LinkedHashMap<>();
+        for (int cx = -64; cx <= 64 && byBiome.size() < 8; cx += 4) {
+            for (int cz = -64; cz <= 64 && byBiome.size() < 8; cz += 4) {
+                Holder<Biome> b = biomeSource.getNoiseBiome(
+                        QuartPos.fromBlock(cx * 16 + 8),
+                        QuartPos.fromBlock(80),
+                        QuartPos.fromBlock(cz * 16 + 8),
+                        sampler);
+                ChunkPos cp = new ChunkPos(cx, cz);
+                b.unwrapKey().ifPresent(k -> byBiome.putIfAbsent(k.location(), cp));
+            }
+        }
+        if (byBiome.isEmpty()) {
+            return List.of(new ChunkPos(6, 6));
+        }
+        return new ArrayList<>(byBiome.values());
+    }
+
+    private static int countNonBaseBlocks(ProtoChunk chunk) {
+        int count = 0;
+        int minY = chunk.getMinBuildHeight();
+        int maxY = Math.min(chunk.getMaxBuildHeight(), 260);
+        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+        for (int x = 0; x < 16; x += 2) {
+            for (int z = 0; z < 16; z += 2) {
+                for (int y = minY; y < maxY; y += 2) {
+                    pos.set(x, y, z);
+                    BlockState st = chunk.getBlockState(pos);
+                    if (!st.isAir() && !st.is(Blocks.STONE) && !st.is(Blocks.DEEPSLATE) && !st.is(Blocks.WATER)) {
+                        count++;
+                    }
+                }
+            }
+        }
+        return count;
+    }
+
+    private static LoadedPacks loadRegistriesWithPacks(List<Path> extraPackRoots) {
+        List<PackResources> packs = new ArrayList<>();
+        packs.add(ServerPacksSource.createVanillaPackSource());
+        int i = 0;
+        for (Path root : extraPackRoots) {
+            packs.add(new PathPackResources(
+                    new PackLocationInfo("extra_" + (i++), Component.literal("Extra"), PackSource.BUILT_IN, Optional.empty()),
+                    root));
+        }
+
+        CloseableResourceManager resourceManager = new MultiPackResourceManager(PackType.SERVER_DATA, packs);
+        LayeredRegistryAccess<RegistryLayer> layered = RegistryLayer.createRegistryAccess();
+        RegistryAccess.Frozen worldgen = RegistryDataLoader.load(
+                resourceManager,
+                layered.getAccessForLoading(RegistryLayer.WORLDGEN),
+                RegistryDataLoader.WORLDGEN_REGISTRIES);
+        LayeredRegistryAccess<RegistryLayer> withWorldgen = layered.replaceFrom(RegistryLayer.WORLDGEN, worldgen);
+        ReloadableServerResources reloadable = ReloadableServerResources.loadResources(
+                resourceManager,
+                withWorldgen,
+                FeatureFlags.DEFAULT_FLAGS,
+                Commands.CommandSelection.DEDICATED,
+                2,
+                Runnable::run,
+                Runnable::run).join();
+        reloadable.updateRegistryTags();
+        RegistryAccess.Frozen full = withWorldgen.compositeAccess();
+        return new LoadedPacks(full, resourceManager);
+    }
+}
