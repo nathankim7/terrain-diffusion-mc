@@ -2009,6 +2009,22 @@ public class DatapackCompatEvalTest {
             }
             assertTrue(foundBlackTerracotta,
                     "dimension/overworld.json custom biome must receive composed black_terracotta surface");
+
+            // A later world without explicit climate boxes must clear the prior pack's static override.
+            LoadedPacks cleanLoaded = loadRegistriesWithPacks(List.of(modResourcesRoot));
+            try {
+                assertFalse(TerrainDiffusionBiomeSource.applyDatapackMultiNoiseOverride(
+                                cleanLoaded.resourceManager, cleanLoaded.registries),
+                        "A clean world must not inherit the previous pack's explicit multi_noise override");
+                WorldPreset cleanPreset = cleanLoaded.registries.registryOrThrow(Registries.WORLD_PRESET).get(
+                        ResourceLocation.fromNamespaceAndPath("terrain-diffusion-mc", "terrain_diffusion"));
+                BiomeSource cleanBiomeSource = cleanPreset.overworld().orElseThrow().generator().getBiomeSource();
+                assertFalse(cleanBiomeSource.possibleBiomes().stream()
+                                .anyMatch(h -> h.unwrapKey().map(k -> k.location().equals(obsKey.location())).orElse(false)),
+                        "The previous world's explicit biome must not leak into a clean world's possibleBiomes()");
+            } finally {
+                cleanLoaded.resourceManager.close();
+            }
         } finally {
             TerrainDiffusionBiomeSource.clearDatapackMultiNoiseOverride();
             obsLoaded.resourceManager.close();
