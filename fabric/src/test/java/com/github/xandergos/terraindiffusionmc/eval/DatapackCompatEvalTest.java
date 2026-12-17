@@ -1,6 +1,7 @@
 package com.github.xandergos.terraindiffusionmc.eval;
 
 import com.github.xandergos.terraindiffusionmc.TerrainDiffusionLifecycle;
+import com.github.xandergos.terraindiffusionmc.config.TerrainDiffusionConfig;
 import com.github.xandergos.terraindiffusionmc.pipeline.BiomeClassifier;
 import com.github.xandergos.terraindiffusionmc.pipeline.LocalTerrainProvider;
 import com.github.xandergos.terraindiffusionmc.pipeline.LocalTerrainProvider.HeightmapData;
@@ -93,7 +94,6 @@ import net.minecraft.world.level.levelgen.WorldGenerationContext;
 import net.minecraft.world.level.levelgen.WorldOptions;
 import net.minecraft.world.level.levelgen.blending.Blender;
 import net.minecraft.server.MinecraftServer;
-import net.minecraft.world.level.levelgen.feature.Feature;
 import net.minecraft.world.level.levelgen.placement.PlacedFeature;
 import net.minecraft.world.level.levelgen.placement.PlacementContext;
 import net.minecraft.world.level.levelgen.placement.PlacementModifier;
@@ -123,6 +123,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -246,7 +247,7 @@ public class DatapackCompatEvalTest {
     @Test
     void biomeLocateStopsAtDistinctTileBudget() throws Exception {
         int previousScale = WorldScaleManager.getCurrentScale();
-        int tileSize = com.github.xandergos.terraindiffusionmc.config.TerrainDiffusionConfig.tileSize();
+        int tileSize = TerrainDiffusionConfig.tileSize();
         int tileBudget = Integer.getInteger("terraindiffusion.locateMaxTiles", 256);
         Set<String> suppliedTileOrigins = new HashSet<>();
         short[][] heights = new short[tileSize][tileSize];
@@ -288,9 +289,11 @@ public class DatapackCompatEvalTest {
 
         Path modResourcesRoot = locateCommonResourcesRoot();
         Path syntheticDatapackRoot = createSyntheticTestDatapack();
-
+        Path tempLevelRoot = null;
         LoadedPacks loaded = loadRegistriesWithPacks(List.of(modResourcesRoot, syntheticDatapackRoot));
-        RegistryAccess.Frozen registries = loaded.registries;
+        LevelStorageSource.LevelStorageAccess levelAccess = null;
+        try {
+            RegistryAccess.Frozen registries = loaded.registries;
 
         // Guardrail 1: mod world preset & noise settings must load cleanly
         Registry<WorldPreset> worldPresets = registries.registryOrThrow(Registries.WORLD_PRESET);
@@ -348,14 +351,13 @@ public class DatapackCompatEvalTest {
 
         long vanillaInPossible = vanillaOverworldBiomes.stream().filter(possibleBiomeIds::contains).count();
         long vanillaGenerated = vanillaOverworldBiomes.stream().filter(generatedBiomeIds::contains).count();
-        System.out.println("BIOMES_NOT_GENERATED " + vanillaOverworldBiomes.stream()
-                .filter(b -> !generatedBiomeIds.contains(b)).sorted().toList());
-        System.out.println("BIOMES_NOT_POSSIBLE " + vanillaOverworldBiomes.stream()
-                .filter(b -> !possibleBiomeIds.contains(b)).sorted().toList());
         List<ResourceLocation> missingVanilla = vanillaOverworldBiomes.stream()
                 .filter(id -> !generatedBiomeIds.contains(id))
                 .sorted()
                 .toList();
+        System.out.println("BIOMES_NOT_GENERATED " + missingVanilla);
+        System.out.println("BIOMES_NOT_POSSIBLE " + vanillaOverworldBiomes.stream()
+                .filter(b -> !possibleBiomeIds.contains(b)).sorted().toList());
         System.out.println("MISSING_VANILLA_BIOMES=" + missingVanilla);
         double biomeVanillaPossibleCov = (double) vanillaInPossible / vanillaOverworldBiomes.size();
         double biomeVanillaGenCov = (double) vanillaGenerated / vanillaOverworldBiomes.size();
@@ -499,7 +501,7 @@ public class DatapackCompatEvalTest {
         List<SurfaceCandidate> candidates = findSurfaceCandidates(
                 generator, biomeSource, randomState, heightAccessor, climateSampler, FEATURE_PROBE_SEED);
         FeatureRun primary = runFeatureReachability(generator, biomeSource, randomState, heightAccessor,
-                climateSampler, registries, overworldStem, FEATURE_PROBE_SEED, 12345L, true);
+                registries, overworldStem, FEATURE_PROBE_SEED, 12345L, true, candidates);
         Map<ResourceLocation, Boolean> featureResults = primary.placed();
         int chunkBuilds = primary.chunkBuilds();
         int surfaceChecks = primary.surfaceChecks();
@@ -512,30 +514,12 @@ public class DatapackCompatEvalTest {
             ResourceLocation bId = candidate.biome().unwrapKey().map(ResourceKey::location).orElse(null);
             if (bId == null || !auditedSurfaceBiomes.add(bId)) continue;
             ChunkPos cp = candidate.pos();
-            ProtoChunk surfChunk = new ProtoChunk(
-                    cp, UpgradeData.EMPTY, heightAccessor, registries.registryOrThrow(Registries.BIOME), null);
-            ChunkWorldGenLevel wgl = new ChunkWorldGenLevel(
-                    surfChunk, registries, overworldStem.type().value(), biomeSource, 12345L, generator.getSeaLevel());
-            StructureManager noStruct = new StructureManager(
-                    wgl, new WorldOptions(12345L, false, false), null);
-            populateSurfaceChunk(generator, randomState, registries, heightAccessor, noStruct, surfChunk);
-            for (int[] sc : new int[][]{{2, 2}, {8, 8}, {13, 3}, {3, 13}, {13, 13}}) {
-                int topY = surfChunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, sc[0], sc[1]);
-                if (topY <= heightAccessor.getMinBuildHeight()) continue;
-                String topBlock = BuiltInRegistries.BLOCK.getKey(
-                        surfChunk.getBlockState(new BlockPos(sc[0], topY, sc[1])).getBlock()).getPath();
-                Holder<Biome> colBiome = surfChunk.getNoiseBiome(sc[0] >> 2, topY >> 2, sc[1] >> 2);
-                String biomeId = colBiome.unwrapKey().map(k -> k.location().toString()).orElse("?");
-                Boolean ok = topY < generator.getSeaLevel()
-                        ? surfaceExpectationSubmergedOk(biomeId, topBlock)
-                        : surfaceExpectationOk(biomeId, topBlock);
-                if (ok == null) continue;
-                surfaceChecks++;
-                if (ok) surfacePassed++;
-                else {
-                    System.out.println("SURFACE_MISMATCH biome=" + biomeId + " topBlock=" + topBlock + " chunk=" + cp + " topY=" + topY);
-                }
-            }
+            ProtoChunk surfChunk = buildSurfaceProtoChunk(
+                    generator, randomState, registries, heightAccessor, overworldStem.type().value(), biomeSource, cp)
+                    .chunk();
+            int[] res = auditChunkSurfaces(generator, randomState, cp, surfChunk, heightAccessor, false);
+            surfaceChecks += res[0];
+            surfacePassed += res[1];
         }
 
         int featuresPlacedSuccess = (int) featureResults.values().stream().filter(Boolean::booleanValue).count();
@@ -547,8 +531,10 @@ public class DatapackCompatEvalTest {
 
         List<FeatureRun> robustness = new ArrayList<>();
         for (long seed : FEATURE_ROBUSTNESS_SEEDS) {
+            List<SurfaceCandidate> seedCandidates = findSurfaceCandidates(
+                    generator, biomeSource, randomState, heightAccessor, climateSampler, seed);
             robustness.add(runFeatureReachability(generator, biomeSource, randomState, heightAccessor,
-                    climateSampler, registries, overworldStem, seed, 12345L + seed, false));
+                    registries, overworldStem, seed, 12345L + seed, false, seedCandidates));
         }
         Map<ResourceLocation, long[]> stageReport = diagnosePlacementStages(
                 generator, biomeSource, randomState, heightAccessor, registries, overworldStem, candidates);
@@ -589,9 +575,8 @@ public class DatapackCompatEvalTest {
             }
             System.out.println("PROBE_AREA_BIOMES " + dbg);
         }
-        Path tempLevelRoot = Files.createTempDirectory("td-eval-level");
-        LevelStorageSource.LevelStorageAccess levelAccess =
-                LevelStorageSource.createDefault(tempLevelRoot).createAccess("eval");
+        tempLevelRoot = Files.createTempDirectory("td-eval-level");
+        levelAccess = LevelStorageSource.createDefault(tempLevelRoot).createAccess("eval");
         StructureTemplateManager templateManager = new StructureTemplateManager(
                 loaded.resourceManager,
                 levelAccess,
@@ -728,9 +713,12 @@ public class DatapackCompatEvalTest {
         Files.createDirectories(metricsOut.getParent());
         Files.writeString(metricsOut, GSON.toJson(metrics), StandardCharsets.UTF_8);
         System.out.println("EVAL_METRICS_JSON=" + GSON.toJson(metrics).replace("\n", " "));
-
-        levelAccess.close();
-        loaded.resourceManager.close();
+        } finally {
+            if (levelAccess != null) levelAccess.close();
+            loaded.resourceManager.close();
+            deleteTree(tempLevelRoot);
+            deleteTree(syntheticDatapackRoot);
+        }
     }
 
     private static double round4(double v) {
@@ -738,11 +726,7 @@ public class DatapackCompatEvalTest {
     }
 
     /** Vanilla surface rules gate grass/mycelium/sand-by-biome on being above water, so submerged columns only get a sanity check. */
-    private static Boolean surfaceExpectationSubmergedOk(String biomeId, String top) {
-        String b = biomeId.contains(":") ? biomeId.substring(biomeId.indexOf(':') + 1) : biomeId;
-        if (b.endsWith("ocean") || b.equals("river") || b.equals("frozen_river")) {
-            return !(top.equals("grass_block") || top.equals("mycelium") || top.equals("podzol"));
-        }
+    private static boolean surfaceExpectationSubmergedOk(String top) {
         return !(top.equals("grass_block") || top.equals("mycelium") || top.equals("podzol"));
     }
 
@@ -762,21 +746,82 @@ public class DatapackCompatEvalTest {
                     || top.equals("coarse_dirt") || top.equals("grass_block") || top.equals("stone");
         }
         if (b.endsWith("ocean")) {
-            return !(top.equals("grass_block") || top.equals("mycelium") || top.equals("podzol") || top.equals("snow_block") && !b.contains("frozen"));
+            return !(top.equals("grass_block") || top.equals("mycelium") || top.equals("podzol")
+                    || (top.equals("snow_block") && !b.contains("frozen")));
         }
         if (b.equals("river") || b.equals("frozen_river")) {
             return true; // above-water river columns legitimately get the normal land surface
-        }
-        if (false) {
-            return true;
         }
         if (b.equals("plains") || b.equals("sunflower_plains") || b.equals("forest") || b.equals("flower_forest")
                 || b.equals("birch_forest") || b.equals("meadow") || b.equals("swamp") || b.equals("jungle")
                 || b.equals("savanna") || b.equals("dark_forest") || b.equals("cherry_grove")) {
             return top.equals("grass_block") || top.equals("dirt") || top.equals("stone") || top.equals("coarse_dirt") || top.equals("podzol") || top.equals("snow_block") || top.equals("gravel") || top.equals("sand");
         }
-        if (b.equals("stony_shore")) return top.equals("stone") || top.equals("gravel") || top.contains("stone");
+        if (b.equals("stony_shore")) return top.contains("stone") || top.equals("gravel");
         return null;
+    }
+
+    private record BuiltSurfaceChunk(ProtoChunk chunk, ChunkWorldGenLevel worldGenLevel, StructureManager structureManager) {}
+
+    private static BuiltSurfaceChunk buildSurfaceProtoChunk(
+            NoiseBasedChunkGenerator generator,
+            RandomState randomState,
+            RegistryAccess registries,
+            LevelHeightAccessor heightAccessor,
+            DimensionType dimensionType,
+            BiomeSource biomeSource,
+            ChunkPos cp
+    ) {
+        ProtoChunk chunk = new ProtoChunk(
+                cp, UpgradeData.EMPTY, heightAccessor, registries.registryOrThrow(Registries.BIOME), null);
+        ChunkWorldGenLevel wgl = new ChunkWorldGenLevel(
+                chunk, registries, dimensionType, biomeSource, 12345L, generator.getSeaLevel());
+        StructureManager noStructures = new StructureManager(
+                wgl, new WorldOptions(12345L, false, false), null);
+        populateSurfaceChunk(generator, randomState, registries, heightAccessor, noStructures, chunk);
+        return new BuiltSurfaceChunk(chunk, wgl, noStructures);
+    }
+
+    private static int[] auditChunkSurfaces(
+            NoiseBasedChunkGenerator generator,
+            RandomState randomState,
+            ChunkPos cp,
+            ProtoChunk chunk,
+            LevelHeightAccessor heightAccessor,
+            boolean includeManagerDebug
+    ) {
+        int checks = 0;
+        int passed = 0;
+        for (int[] sc : new int[][]{{2, 2}, {8, 8}, {13, 3}, {3, 13}, {13, 13}}) {
+            int topY = chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, sc[0], sc[1]);
+            if (topY <= heightAccessor.getMinBuildHeight()) continue;
+            String topBlock = BuiltInRegistries.BLOCK.getKey(
+                    chunk.getBlockState(new BlockPos(sc[0], topY, sc[1])).getBlock()).getPath();
+            Holder<Biome> colBiome = chunk.getNoiseBiome(sc[0] >> 2, topY >> 2, sc[1] >> 2);
+            String biomeId = colBiome.unwrapKey().map(k -> k.location().toString()).orElse("?");
+            Boolean ok = topY < generator.getSeaLevel()
+                    ? Boolean.valueOf(surfaceExpectationSubmergedOk(topBlock))
+                    : surfaceExpectationOk(biomeId, topBlock);
+            if (ok == null) continue;
+            checks++;
+            if (ok) {
+                passed++;
+            } else if (includeManagerDebug) {
+                BiomeManager dbgBm = new BiomeManager(
+                        (qx, qy, qz) -> generator.getBiomeSource().getNoiseBiome(qx, qy, qz, randomState.sampler()), 12345L);
+                StringBuilder dbg = new StringBuilder();
+                for (int dy = 0; dy <= 3; dy++) {
+                    BlockPos dp = new BlockPos(cp.getMinBlockX() + sc[0], topY + dy, cp.getMinBlockZ() + sc[1]);
+                    dbg.append(" y+" + dy + "=" + dbgBm.getBiome(dp).unwrapKey().map(k -> k.location().getPath()).orElse("?"));
+                }
+                System.out.println("SURFACE_MISMATCH biome=" + biomeId + " topBlock=" + topBlock + " chunk=" + cp + " topY=" + topY
+                        + " below1=" + BuiltInRegistries.BLOCK.getKey(chunk.getBlockState(new BlockPos(sc[0], topY - 1, sc[1])).getBlock()).getPath()
+                        + " managerBiomes:" + dbg);
+            } else {
+                System.out.println("SURFACE_MISMATCH biome=" + biomeId + " topBlock=" + topBlock + " chunk=" + cp + " topY=" + topY);
+            }
+        }
+        return new int[]{checks, passed};
     }
 
     private static void populateSurfaceChunk(
@@ -815,7 +860,6 @@ public class DatapackCompatEvalTest {
         private final BiomeManager biomeManager;
         private final long seed;
         private final int seaLevel;
-        private final Map<BlockPos, BlockState> extraBlocks = new HashMap<>();
 
         private final LevelLightEngine lightEngine;
         private final LevelData levelData;
@@ -866,11 +910,6 @@ public class DatapackCompatEvalTest {
                 neighbor.setPersistedStatus(ChunkStatus.SURFACE);
                 return neighbor;
             });
-        }
-
-        private boolean inChunk(BlockPos pos) {
-            ChunkPos cp = chunk.getPos();
-            return (pos.getX() >> 4) == cp.x && (pos.getZ() >> 4) == cp.z;
         }
 
         @Override public long getSeed() { return seed; }
@@ -1223,14 +1262,12 @@ public class DatapackCompatEvalTest {
             BiomeSource biomeSource,
             RandomState randomState,
             LevelHeightAccessor heightAccessor,
-            Climate.Sampler climateSampler,
             RegistryAccess.Frozen registries,
             LevelStem overworldStem,
             long shuffleSeed,
             long drawBase,
-            boolean checkSurfaces) {
-        List<SurfaceCandidate> candidates = findSurfaceCandidates(
-                generator, biomeSource, randomState, heightAccessor, climateSampler, shuffleSeed);
+            boolean checkSurfaces,
+            List<SurfaceCandidate> candidates) {
         int chunkBuilds = 0;
         int chunksDecoratedCleanly = 0;
         int decorationHarnessLimits = 0;
@@ -1258,45 +1295,16 @@ public class DatapackCompatEvalTest {
             }
             if (todo.isEmpty()) continue;
             chunkBuilds++;
-            ProtoChunk testChunk = new ProtoChunk(
-                    cp,
-                    UpgradeData.EMPTY,
-                    heightAccessor,
-                    registries.registryOrThrow(Registries.BIOME),
-                    null);
-            ChunkWorldGenLevel worldGenLevel = new ChunkWorldGenLevel(
-                    testChunk, registries, overworldStem.type().value(), biomeSource, 12345L, generator.getSeaLevel());
-            StructureManager noStructures = new StructureManager(
-                    worldGenLevel, new WorldOptions(12345L, false, false), null);
-            populateSurfaceChunk(
-                    generator, randomState, registries, heightAccessor, noStructures, testChunk);
+            BuiltSurfaceChunk built = buildSurfaceProtoChunk(
+                    generator, randomState, registries, heightAccessor, overworldStem.type().value(), biomeSource, cp);
+            ProtoChunk testChunk = built.chunk();
+            ChunkWorldGenLevel worldGenLevel = built.worldGenLevel();
+            StructureManager noStructures = built.structureManager();
 
             if (checkSurfaces) {
-                for (int[] sc : new int[][]{{2, 2}, {8, 8}, {13, 3}, {3, 13}, {13, 13}}) {
-                    int topY = testChunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, sc[0], sc[1]);
-                    if (topY <= heightAccessor.getMinBuildHeight()) continue;
-                    String topBlock = BuiltInRegistries.BLOCK.getKey(
-                            testChunk.getBlockState(new BlockPos(sc[0], topY, sc[1])).getBlock()).getPath();
-                    Holder<Biome> colBiome = testChunk.getNoiseBiome(
-                            sc[0] >> 2, topY >> 2, sc[1] >> 2);
-                    String biomeId = colBiome.unwrapKey().map(k -> k.location().toString()).orElse("?");
-                    Boolean ok = topY < generator.getSeaLevel() ? surfaceExpectationSubmergedOk(biomeId, topBlock) : surfaceExpectationOk(biomeId, topBlock);
-                    if (ok == null) continue;
-                    surfaceChecks++;
-                    if (ok) surfacePassed++;
-                    else {
-                        BiomeManager dbgBm = new BiomeManager(
-                                (qx, qy, qz) -> generator.getBiomeSource().getNoiseBiome(qx, qy, qz, randomState.sampler()), 12345L);
-                        StringBuilder dbg = new StringBuilder();
-                        for (int dy = 0; dy <= 3; dy++) {
-                            BlockPos dp = new BlockPos(cp.getMinBlockX() + sc[0], topY + dy, cp.getMinBlockZ() + sc[1]);
-                            dbg.append(" y+" + dy + "=" + dbgBm.getBiome(dp).unwrapKey().map(k -> k.location().getPath()).orElse("?"));
-                        }
-                        System.out.println("SURFACE_MISMATCH biome=" + biomeId + " topBlock=" + topBlock + " chunk=" + cp + " topY=" + topY
-                                + " below1=" + BuiltInRegistries.BLOCK.getKey(testChunk.getBlockState(new BlockPos(sc[0], topY - 1, sc[1])).getBlock()).getPath()
-                                + " managerBiomes:" + dbg);
-                    }
-                }
+                int[] res = auditChunkSurfaces(generator, randomState, cp, testChunk, heightAccessor, true);
+                surfaceChecks += res[0];
+                surfacePassed += res[1];
             }
 
             Heightmap.primeHeightmaps(testChunk, FEATURE_HEIGHTMAPS);
@@ -1369,13 +1377,10 @@ public class DatapackCompatEvalTest {
                 if (!biomeListsFeature(candidate.biome(), pf)) continue;
                 scanned++;
                 ChunkPos cp = candidate.pos();
-                ProtoChunk bare = new ProtoChunk(cp, UpgradeData.EMPTY, heightAccessor,
-                        registries.registryOrThrow(Registries.BIOME), null);
-                ChunkWorldGenLevel level = new ChunkWorldGenLevel(
-                        bare, registries, overworldStem.type().value(), biomeSource, 12345L, generator.getSeaLevel());
-                StructureManager noStructures = new StructureManager(
-                        level, new WorldOptions(12345L, false, false), null);
-                populateSurfaceChunk(generator, randomState, registries, heightAccessor, noStructures, bare);
+                BuiltSurfaceChunk built = buildSurfaceProtoChunk(
+                        generator, randomState, registries, heightAccessor, overworldStem.type().value(), biomeSource, cp);
+                ProtoChunk bare = built.chunk();
+                ChunkWorldGenLevel level = built.worldGenLevel();
                 Heightmap.primeHeightmaps(bare, FEATURE_HEIGHTMAPS);
                 if (featId.getPath().equals("disk_sand")
                         && bare.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, 8, 8) >= generator.getSeaLevel()) {
@@ -1495,23 +1500,17 @@ public class DatapackCompatEvalTest {
                 .anyMatch(step -> step.stream().anyMatch(h -> h.value() == pf));
     }
 
-    private static int countNonBaseBlocks(ProtoChunk chunk) {
-        int count = 0;
-        int minY = chunk.getMinBuildHeight();
-        int maxY = Math.min(chunk.getMaxBuildHeight(), 260);
-        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
-        for (int x = 0; x < 16; x += 2) {
-            for (int z = 0; z < 16; z += 2) {
-                for (int y = minY; y < maxY; y += 2) {
-                    pos.set(x, y, z);
-                    BlockState st = chunk.getBlockState(pos);
-                    if (!st.isAir() && !st.is(Blocks.STONE) && !st.is(Blocks.DEEPSLATE) && !st.is(Blocks.WATER)) {
-                        count++;
-                    }
+    private static void deleteTree(Path dir) {
+        if (dir == null || !Files.exists(dir)) return;
+        try (Stream<Path> walk = Files.walk(dir)) {
+            walk.sorted(Comparator.reverseOrder()).forEach(p -> {
+                try {
+                    Files.deleteIfExists(p);
+                } catch (IOException ignored) {
                 }
-            }
+            });
+        } catch (IOException ignored) {
         }
-        return count;
     }
 
     private static LoadedPacks loadRegistriesWithPacks(List<Path> extraPackRoots) {
@@ -1600,13 +1599,9 @@ public class DatapackCompatEvalTest {
                         if (!b.is(entry.getKey())) continue;
 
                         ChunkPos cp = new ChunkPos(cx, cz);
-                        ProtoChunk chunk = new ProtoChunk(cp, UpgradeData.EMPTY, heightAccessor,
-                                registries.registryOrThrow(Registries.BIOME), null);
-                        ChunkWorldGenLevel wgl = new ChunkWorldGenLevel(
-                                chunk, registries, overworldStem.type().value(), biomeSource, 12345L, generator.getSeaLevel());
-                        StructureManager noStruct = new StructureManager(
-                                wgl, new WorldOptions(12345L, false, false), null);
-                        populateSurfaceChunk(generator, randomState, registries, heightAccessor, noStruct, chunk);
+                        ProtoChunk chunk = buildSurfaceProtoChunk(
+                                generator, randomState, registries, heightAccessor, overworldStem.type().value(), biomeSource, cp)
+                                .chunk();
 
                         int topY = chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, 8, 8);
                         BlockState topState = chunk.getBlockState(new BlockPos(bx, topY, bz));
@@ -1655,6 +1650,7 @@ public class DatapackCompatEvalTest {
             LocalTerrainProvider.setTestHeightmapSupplier(DatapackCompatEvalTest::syntheticTerrainTile);
         } finally {
             loaded.resourceManager.close();
+            deleteTree(syntheticDatapackRoot);
         }
 
         // 2. Verify WWOO-pattern 1-21-overlay pack.mcmeta + overworld.json biome & surface_rule composition
@@ -1822,12 +1818,9 @@ public class DatapackCompatEvalTest {
 
             BlockPos canyonPos = foundCanyon.getFirst();
             ChunkPos cp = new ChunkPos(canyonPos);
-            ProtoChunk chunk = new ProtoChunk(cp, UpgradeData.EMPTY, heightAccessor,
-                    regs.registryOrThrow(Registries.BIOME), null);
-            ChunkWorldGenLevel wgl = new ChunkWorldGenLevel(
-                    chunk, regs, overworldStem.type().value(), biomeSource, 12345L, generator.getSeaLevel());
-            StructureManager noStruct = new StructureManager(wgl, new WorldOptions(12345L, false, false), null);
-            populateSurfaceChunk(generator, randomState, regs, heightAccessor, noStruct, chunk);
+            ProtoChunk chunk = buildSurfaceProtoChunk(
+                    generator, randomState, regs, heightAccessor, overworldStem.type().value(), biomeSource, cp)
+                    .chunk();
 
             boolean foundOrangeTerracotta = false;
             for (int lx = 0; lx < 16 && !foundOrangeTerracotta; lx++) {
@@ -1876,9 +1869,11 @@ public class DatapackCompatEvalTest {
                         "1-21-overlay Structure wwootest:canyon_shrine must generate on wwootest:canyon_mesa");
             } finally {
                 lvlAccess.close();
+                deleteTree(tmpLevel);
             }
         } finally {
             wwooLoaded.resourceManager.close();
+            deleteTree(wwooPack);
         }
 
         // 3. Verify explicit WWOO-style dimension/overworld.json multi_noise parameter boxes (without #minecraft:is_overworld)
@@ -2020,7 +2015,7 @@ public class DatapackCompatEvalTest {
         LoadedPacks obsLoaded = loadRegistriesWithPacks(List.of(modResourcesRoot, wwooDimPack));
         try {
             // Verify MinecraftServerMixin (@Inject createLevels) transformed MinecraftServer cleanly under Fabric Mixin
-            boolean hasCreateLevelsInject = java.util.Arrays.stream(MinecraftServer.class.getDeclaredMethods())
+            boolean hasCreateLevelsInject = Arrays.stream(MinecraftServer.class.getDeclaredMethods())
                     .anyMatch(m -> m.getName().contains("applyDatapackBiomeClimateOverrides"));
             assertTrue(hasCreateLevelsInject,
                     "MinecraftServerMixin must inject applyDatapackBiomeClimateOverrides onto MinecraftServer.createLevels");
@@ -2052,12 +2047,9 @@ public class DatapackCompatEvalTest {
             assertNotNull(foundObs, "wwootest:obsidian_badlands must be located via explicit multi_noise parameters");
 
             ChunkPos cp = new ChunkPos(foundObs.getFirst());
-            ProtoChunk chunk = new ProtoChunk(cp, UpgradeData.EMPTY, heightAccessor,
-                    regs.registryOrThrow(Registries.BIOME), null);
-            ChunkWorldGenLevel wgl = new ChunkWorldGenLevel(
-                    chunk, regs, overworldStem.type().value(), biomeSource, 12345L, generator.getSeaLevel());
-            StructureManager noStruct = new StructureManager(wgl, new WorldOptions(12345L, false, false), null);
-            populateSurfaceChunk(generator, randomState, regs, heightAccessor, noStruct, chunk);
+            ProtoChunk chunk = buildSurfaceProtoChunk(
+                    generator, randomState, regs, heightAccessor, overworldStem.type().value(), biomeSource, cp)
+                    .chunk();
 
             boolean foundBlackTerracotta = false;
             for (int lx = 0; lx < 16 && !foundBlackTerracotta; lx++) {
@@ -2165,6 +2157,8 @@ public class DatapackCompatEvalTest {
                     "LEVEL_STEM biome source must receive wwootest:obsidian_badlands without WORLD_PRESET");
         } finally {
             obsLoaded.resourceManager.close();
+            deleteTree(wwooDimPack);
+            deleteTree(secondExplicitPack);
         }
     }
 }

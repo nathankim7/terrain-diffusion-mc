@@ -37,13 +37,13 @@ import net.minecraft.world.level.biome.MultiNoiseBiomeSourceParameterLists;
 import net.minecraft.world.level.dimension.LevelStem;
 import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
 import net.minecraft.world.level.levelgen.SurfaceRules;
-import net.minecraft.world.level.levelgen.presets.WorldPreset;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -427,7 +427,7 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
         float eNoise = EROSION_NOISE.GetNoise(blockX, blockZ);
         float wNoise = WEIRDNESS_NOISE.GetNoise(blockX, blockZ);
 
-        float continentalness = computeContinentalness(elevMeters, slope, cNoise);
+        float continentalness = computeContinentalness(elevMeters, cNoise);
         float erosion = computeErosion(elevMeters, slope, baseBiomeId, eNoise);
         float weirdness = clamp(wNoise * 2.35f, -0.95f, 0.95f);
         float depth = 0.0f;
@@ -558,7 +558,7 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
         return new float[]{clamp(temp, -0.98f, 0.98f), clamp(humid, -0.98f, 0.98f)};
     }
 
-    private static float computeContinentalness(short elevMeters, float slope, float cNoise) {
+    private static float computeContinentalness(short elevMeters, float cNoise) {
         if (elevMeters < 0) {
             if (elevMeters < -420 && cNoise > 0.0f) {
                 return -1.12f; // mushroom_fields pocket in deep isolated ocean
@@ -683,7 +683,7 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
     }
 
     private static int[] verticalOffsets(int originY, int minY, int maxY, int step) {
-        java.util.List<Integer> out = new java.util.ArrayList<>();
+        List<Integer> out = new ArrayList<>();
         int start = Math.max(minY, Math.min(maxY, originY));
         out.add(start);
         for (int d = step; start - d >= minY || start + d <= maxY; d += step) {
@@ -701,7 +701,7 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
     private Pair<BlockPos, Holder<Biome>> locate(int cx, int cz, int[] ys, int radius, int interval, Predicate<Holder<Biome>> predicate, Climate.Sampler sampler) {
         int step = Math.max(4, interval);
         int tileShift = Integer.numberOfTrailingZeros(TerrainDiffusionConfig.tileSize());
-        java.util.Set<Long> tiles = new java.util.HashSet<>();
+        Set<Long> tiles = new HashSet<>();
 
         for (int r = 0; r <= radius; r += step) {
             long bestDist = Long.MAX_VALUE;
