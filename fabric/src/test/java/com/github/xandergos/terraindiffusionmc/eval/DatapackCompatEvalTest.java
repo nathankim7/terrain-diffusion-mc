@@ -1955,6 +1955,24 @@ public class DatapackCompatEvalTest {
                 }
                 """);
 
+        // A second explicit pack reverses the temperature boxes, so the same probe must
+        // resolve to plains in world B while remaining obsidian_badlands in world A.
+        Path secondExplicitPack = Files.createTempDirectory("td-wwoo-dim-multinoise-second");
+        Files.copy(wwooDimPack.resolve("pack.mcmeta"), secondExplicitPack.resolve("pack.mcmeta"));
+        Path secondBiomeFile = secondExplicitPack.resolve(
+                "1-21-overlay/data/wwootest/worldgen/biome/obsidian_badlands.json");
+        Files.createDirectories(secondBiomeFile.getParent());
+        Files.copy(wwooDimPack.resolve("1-21-overlay/data/wwootest/worldgen/biome/obsidian_badlands.json"),
+                secondBiomeFile);
+        Path secondDimensionFile = secondExplicitPack.resolve(
+                "1-21-overlay/data/minecraft/dimension/overworld.json");
+        Files.createDirectories(secondDimensionFile.getParent());
+        String secondDimensionJson = Files.readString(
+                        wwooDimPack.resolve("1-21-overlay/data/minecraft/dimension/overworld.json"))
+                .replace("\"temperature\": [0.35, 1.0]", "\"temperature\": [-1.0, 0.0]")
+                .replace("\"temperature\": [-1.0, 0.35]", "\"temperature\": [0.0, 1.0]");
+        Files.writeString(secondDimensionFile, secondDimensionJson, StandardCharsets.UTF_8);
+
         LoadedPacks obsLoaded = loadRegistriesWithPacks(List.of(modResourcesRoot, wwooDimPack));
         try {
             // Verify MinecraftServerMixin (@Inject createLevels) transformed MinecraftServer cleanly under Fabric Mixin
@@ -2036,6 +2054,42 @@ public class DatapackCompatEvalTest {
                         "Applying a clean pack to a second live world must not strip the first world's explicit multi_noise override");
             } finally {
                 cleanLoaded.resourceManager.close();
+            }
+
+            LoadedPacks secondExplicitLoaded = loadRegistriesWithPacks(List.of(modResourcesRoot, secondExplicitPack));
+            try {
+                assertTrue(TerrainDiffusionBiomeSource.applyDatapackMultiNoiseOverride(
+                                secondExplicitLoaded.resourceManager, secondExplicitLoaded.registries),
+                        "The second live world must load its own explicit multi_noise boxes");
+                RegistryAccess.Frozen secondRegs = secondExplicitLoaded.registries;
+                ResourceKey<Biome> secondObsKey = ResourceKey.create(
+                        Registries.BIOME, ResourceLocation.fromNamespaceAndPath("wwootest", "obsidian_badlands"));
+                WorldPreset secondPreset = secondRegs.registryOrThrow(Registries.WORLD_PRESET).get(
+                        ResourceLocation.fromNamespaceAndPath("terrain-diffusion-mc", "terrain_diffusion"));
+                BiomeSource secondBiomeSource = secondPreset.overworld().orElseThrow().generator().getBiomeSource();
+                assertTrue(secondBiomeSource.possibleBiomes().stream().anyMatch(h -> h.is(secondObsKey)),
+                        "The second world must expose the custom biome from its own explicit list");
+
+                NoiseGeneratorSettings secondNoise = secondRegs.registryOrThrow(Registries.NOISE_SETTINGS).getOrThrow(
+                        ResourceKey.create(Registries.NOISE_SETTINGS,
+                                ResourceLocation.fromNamespaceAndPath("terrain-diffusion-mc", "terrain_diffusion")));
+                RandomState secondRandomState = RandomState.create(
+                        secondNoise, secondRegs.lookupOrThrow(Registries.NOISE), 12345L);
+                int probeQx = QuartPos.fromBlock(foundObs.getFirst().getX());
+                int probeQy = QuartPos.fromBlock(foundObs.getFirst().getY());
+                int probeQz = QuartPos.fromBlock(foundObs.getFirst().getZ());
+                Holder<Biome> firstAfterSecondExplicit = biomeSource.getNoiseBiome(
+                        probeQx, probeQy, probeQz, randomState.sampler());
+                Holder<Biome> secondAtFirstProbe = secondBiomeSource.getNoiseBiome(
+                        probeQx, probeQy, probeQz, secondRandomState.sampler());
+                assertTrue(firstAfterSecondExplicit.is(obsKey),
+                        "Applying a second explicit list must not replace the first world's biome parameters");
+                assertTrue(secondAtFirstProbe.is(Biomes.PLAINS),
+                        "The same warm coordinate must follow the second world's reversed explicit boxes");
+                System.out.println("MULTI_WORLD_EXPLICIT_OVERRIDE_ISOLATION first_world=obsidian_badlands"
+                        + " second_world=" + secondAtFirstProbe.unwrapKey().map(k -> k.location().toString()).orElse("unbound"));
+            } finally {
+                secondExplicitLoaded.resourceManager.close();
             }
         } finally {
             obsLoaded.resourceManager.close();
