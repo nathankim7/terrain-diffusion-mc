@@ -254,7 +254,7 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
 
         float continentalness = computeContinentalness(elevMeters, slope, cNoise);
         float erosion = computeErosion(elevMeters, slope, baseBiomeId, eNoise);
-        float weirdness = clamp(wNoise * 1.35f, -0.95f, 0.95f);
+        float weirdness = clamp(wNoise * 1.95f, -0.95f, 0.95f);
         float depth = 0.0f;
 
         // Valley rivers on non-mountain land
@@ -378,48 +378,48 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
             }
         }
 
-        float temp = baseTemp + 0.48f * tNoise;
-        float humid = baseHumid + 0.75f * hNoise;
+        float temp = baseTemp + 0.65f * tNoise;
+        float humid = baseHumid + 0.95f * hNoise;
         return new float[]{clamp(temp, -0.98f, 0.98f), clamp(humid, -0.98f, 0.98f)};
     }
 
     private static float computeContinentalness(short elevMeters, float slope, float cNoise) {
         if (elevMeters < 0) {
-            if (elevMeters < -650 && cNoise > 0.30f) {
+            if (elevMeters < -480 && cNoise > 0.10f) {
                 return -1.12f; // mushroom_fields pocket in deep isolated ocean
             }
-            if (elevMeters < -280) {
-                return clamp(-0.72f + 0.25f * cNoise, -1.03f, -0.47f); // deep oceans
+            if (elevMeters < -260) {
+                return clamp(-0.72f + 0.35f * cNoise, -1.03f, -0.47f); // deep oceans
             }
-            return clamp(-0.32f + 0.14f * cNoise, -0.44f, -0.20f); // shallow oceans
+            return clamp(-0.32f + 0.22f * cNoise, -0.44f, -0.20f); // shallow oceans
         }
         if (elevMeters <= 32) {
             return -0.15f; // coast (beach / snowy_beach / stony_shore)
         }
         // Inland: span nearInland (-0.11..0.03), midInland (0.03..0.30), farInland (0.30..1.0)
-        float elevFactor = clamp((elevMeters - 32.0f) / 1600.0f, 0.0f, 0.70f);
-        return clamp(-0.04f + elevFactor + 0.48f * cNoise, -0.10f, 0.92f);
+        float elevFactor = clamp((elevMeters - 32.0f) / 1400.0f, 0.0f, 0.72f);
+        return clamp(0.05f + elevFactor + 0.75f * cNoise, -0.10f, 0.92f);
     }
 
     private static float computeErosion(short elevMeters, float slope, short baseBiomeId, float eNoise) {
         if (elevMeters < 0) {
-            return clamp(0.10f + 0.50f * eNoise, -0.80f, 0.80f);
+            return clamp(0.10f + 0.65f * eNoise, -0.80f, 0.80f);
         }
         if (elevMeters <= 32) {
             // Steep coast -> stony_shore (erosion < -0.2225), gentle -> beach
-            return (slope > 0.22f || eNoise < -0.22f) ? -0.52f : 0.26f;
+            return (slope > 0.22f || eNoise < -0.12f) ? -0.52f : 0.26f;
         }
-        if (elevMeters > 2200 || slope > 0.72f) {
-            return clamp(-0.75f + 0.30f * eNoise, -0.98f, -0.38f); // peaks / slopes
+        if (elevMeters > 2000 || slope > 0.68f) {
+            return clamp(-0.70f + 0.58f * eNoise, -0.98f, -0.35f); // peaks / slopes (spans E0 < -0.78 and E1)
         }
-        if (elevMeters > 700 || slope > 0.30f) {
-            return clamp(-0.22f + 0.45f * eNoise, -0.75f, 0.35f); // plateaus / hills / meadows
+        if (elevMeters > 650 || slope > 0.28f) {
+            return clamp(-0.22f + 0.65f * eNoise, -0.75f, 0.48f); // plateaus / hills / meadows
         }
-        if (baseBiomeId == 6 || (elevMeters < 170 && slope < 0.14f && eNoise > 0.24f)) {
-            return clamp(0.68f + 0.22f * eNoise, 0.56f, 0.95f); // swamp / mangrove_swamp
+        if (baseBiomeId == 6 || (elevMeters < 170 && slope < 0.14f && eNoise > 0.18f)) {
+            return clamp(0.68f + 0.30f * eNoise, 0.56f, 0.95f); // swamp / mangrove_swamp
         }
-        // Lowland/midland: span flat (0.05..0.45), windswept (0.45..0.55), hills (-0.375..0.05)
-        return clamp(0.20f + 0.65f * eNoise, -0.42f, 0.62f);
+        // Lowland/midland: span flat (0.05..0.45), windswept (0.45..0.55), hills (-0.375..0.05), eroded (0.55..0.85)
+        return clamp(0.18f + 1.05f * eNoise, -0.45f, 0.78f);
     }
 
     private static Holder<Biome> selectExtraCustomBiome(
