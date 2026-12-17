@@ -496,7 +496,9 @@ public class DatapackCompatEvalTest {
 
         int featuresPlacedSuccess = (int) featureResults.values().stream().filter(Boolean::booleanValue).count();
         double featurePlacementScore = (double) featuresPlacedSuccess / FEATURES_TO_TEST.size();
-        double chunkDecorationScore = chunkBuilds == 0 ? 0.0 : (double) primary.chunksDecoratedCleanly() / chunkBuilds;
+        int decoratedDenominator = chunkBuilds - primary.decorationHarnessLimits();
+        double chunkDecorationScore = decoratedDenominator <= 0 ? 0.0
+                : (double) primary.chunksDecoratedCleanly() / decoratedDenominator;
         double featureScore = 0.7 * featurePlacementScore + 0.3 * chunkDecorationScore;
 
         List<FeatureRun> robustness = new ArrayList<>();
@@ -645,6 +647,7 @@ public class DatapackCompatEvalTest {
         metrics.put("structures_generated_count", structuresGenerated);
         metrics.put("feature_candidates_scanned", primary.candidatesScanned());
         metrics.put("feature_chunks_built", chunkBuilds);
+        metrics.put("decoration_harness_limit_chunks", primary.decorationHarnessLimits());
         for (ResourceLocation f : FEATURES_TO_TEST) {
             String key = f.toString().replace(':', '_');
             metrics.put("feature_placed_" + key, featureResults.get(f) ? 1 : 0);
@@ -1168,7 +1171,8 @@ public class DatapackCompatEvalTest {
             int chunkBuilds,
             int chunksDecoratedCleanly,
             int surfaceChecks,
-            int surfacePassed) {}
+            int surfacePassed,
+            int decorationHarnessLimits) {}
 
     private static FeatureRun runFeatureReachability(
             NoiseBasedChunkGenerator generator,
@@ -1185,6 +1189,7 @@ public class DatapackCompatEvalTest {
                 generator, biomeSource, randomState, heightAccessor, climateSampler, shuffleSeed);
         int chunkBuilds = 0;
         int chunksDecoratedCleanly = 0;
+        int decorationHarnessLimits = 0;
         int surfaceChecks = 0;
         int surfacePassed = 0;
         Map<ResourceLocation, Boolean> featureResults = new LinkedHashMap<>();
@@ -1260,9 +1265,9 @@ public class DatapackCompatEvalTest {
                 generator.applyBiomeDecoration(worldGenLevel, testChunk, noStructures);
                 chunksDecoratedCleanly++;
             } catch (Exception e) {
-                if (isHarnessLevelLimitException(e)) {
+                if (isFossilHarnessLimit(e)) {
+                    decorationHarnessLimits++;
                     System.out.println("DECORATION_HARNESS_LIMIT chunk=" + cp + " cause=" + rootCauseSummary(e));
-                    chunksDecoratedCleanly++;
                 } else {
                     System.out.println("DECORATION_ERR chunk=" + cp + " err=" + e);
                 }
@@ -1293,7 +1298,8 @@ public class DatapackCompatEvalTest {
             }
         }
         return new FeatureRun(featureResults, featureChunksTried, featureDraws,
-                candidates.size(), chunkBuilds, chunksDecoratedCleanly, surfaceChecks, surfacePassed);
+                candidates.size(), chunkBuilds, chunksDecoratedCleanly, surfaceChecks, surfacePassed,
+                decorationHarnessLimits);
     }
 
     private static Map<ResourceLocation, long[]> diagnosePlacementStages(
@@ -1364,7 +1370,7 @@ public class DatapackCompatEvalTest {
                             if (ok) stats[0]++;
                             if (detail) System.out.println("PLANTS_DRAW_RESULT pos=" + pos + " placed=" + ok);
                         } catch (Exception e) {
-                            if (isHarnessLevelLimitException(e)) {
+                            if (isBeehiveHarnessLimit(e)) {
                                 System.out.println("STAGE_HARNESS_LIMIT " + featId + " cause=" + rootCauseSummary(e));
                             } else {
                                 System.out.println("STAGE_ERR " + featId + " err=" + e);
@@ -1381,17 +1387,29 @@ public class DatapackCompatEvalTest {
         return report;
     }
 
-    private static boolean isHarnessLevelLimitException(Throwable t) {
+    private static boolean isFossilHarnessLimit(Throwable t) {
         for (Throwable cur = t; cur != null; cur = cur.getCause()) {
-            for (StackTraceElement ste : cur.getStackTrace()) {
-                String cls = ste.getClassName();
-                if (cur instanceof NullPointerException && cls.contains("FossilFeature")) {
-                    return true;
-                }
-                if (cur instanceof IndexOutOfBoundsException && cls.contains("BeehiveDecorator")) {
-                    return true;
-                }
+            if (cur instanceof NullPointerException && cur.getMessage() != null
+                    && cur.getMessage().contains("WorldGenLevel.getLevel()")
+                    && hasFrame(cur, "FossilFeature")) {
+                return true;
             }
+        }
+        return false;
+    }
+
+    private static boolean isBeehiveHarnessLimit(Throwable t) {
+        for (Throwable cur = t; cur != null; cur = cur.getCause()) {
+            if (cur instanceof IndexOutOfBoundsException && hasFrame(cur, "BeehiveDecorator")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasFrame(Throwable t, String classFragment) {
+        for (StackTraceElement ste : t.getStackTrace()) {
+            if (ste.getClassName().contains(classFragment)) return true;
         }
         return false;
     }
