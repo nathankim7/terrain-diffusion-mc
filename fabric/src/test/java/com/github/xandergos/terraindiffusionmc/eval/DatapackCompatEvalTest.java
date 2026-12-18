@@ -860,7 +860,7 @@ public class DatapackCompatEvalTest {
                     || (top.equals("snow_block") && !b.contains("frozen")));
         }
         if (b.equals("river") || b.equals("frozen_river")) {
-            return true; // above-water river columns legitimately get the normal land surface
+            return false; // rivers must only classify submerged (water-filled) terrain, never dry land
         }
         if (b.equals("plains") || b.equals("sunflower_plains") || b.equals("forest") || b.equals("flower_forest")
                 || b.equals("birch_forest") || b.equals("meadow") || b.equals("swamp") || b.equals("jungle")
@@ -1725,6 +1725,34 @@ public class DatapackCompatEvalTest {
             for (var entry : verifiedSurfaces.entrySet()) {
                 assertTrue(entry.getValue(), "Expected valid surface blocks for biome " + entry.getKey().location());
             }
+
+            // River water guardrail: river / frozen_river must never appear on dry land (surfaceY >= seaLevel)
+            // and river columns must be filled with water below sea level.
+            boolean verifiedWaterFilledRiver = false;
+            for (int cx = -128; cx <= 128; cx += 4) {
+                for (int cz = -128; cz <= 128; cz += 4) {
+                    int bx = cx * 16 + 8;
+                    int bz = cz * 16 + 8;
+                    int floorY = generator.getBaseHeight(bx, bz, Heightmap.Types.OCEAN_FLOOR_WG, heightAccessor, randomState);
+                    Holder<Biome> b = biomeSource.getNoiseBiome(
+                            QuartPos.fromBlock(bx), QuartPos.fromBlock(floorY), QuartPos.fromBlock(bz), randomState.sampler());
+                    if (b.is(Biomes.RIVER) || b.is(Biomes.FROZEN_RIVER)) {
+                        assertTrue(floorY < generator.getSeaLevel(),
+                                "River biome must only appear below sea level so it fills with water (found floorY="
+                                        + floorY + " at " + bx + "," + bz + ")");
+                        if (!verifiedWaterFilledRiver) {
+                            ChunkPos cp = new ChunkPos(cx, cz);
+                            ProtoChunk riverChunk = buildSurfaceProtoChunk(
+                                    generator, randomState, registries, heightAccessor, overworldStem.type().value(), biomeSource, cp)
+                                    .chunk();
+                            assertTrue(riverChunk.getBlockState(new BlockPos(bx, generator.getSeaLevel() - 1, bz)).is(Blocks.WATER),
+                                    "River chunk must contain water at y=" + (generator.getSeaLevel() - 1));
+                            verifiedWaterFilledRiver = true;
+                        }
+                    }
+                }
+            }
+            assertTrue(verifiedWaterFilledRiver, "Expected at least one submerged water-filled river chunk");
 
             // High-altitude precipitation guardrail (BiomeMixin):
             // windswept_hills (baseTemp=0.2) and meadow (baseTemp=0.5) drop below 0.15 at Y=380 in vanilla

@@ -461,9 +461,17 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
         float weirdness = clamp(wNoise * 2.35f, -0.95f, 0.95f);
         float depth = 0.0f;
 
-        // Valley rivers on non-mountain land
-        if (elevMeters >= 30 && elevMeters < 320 && Math.abs(weirdness) < 0.045f) {
-            continentalness = Math.max(continentalness, 0.05f);
+        // Rivers ONLY occur where terrain is genuinely submerged below sea level (elevMeters < 0 -> y < 63),
+        // because TerrainDiffusionDensityFunction follows the ONNX heightmap and does not carve water
+        // channels above sea level. Dry land (elevMeters >= 0) must stay outside the [-0.05, 0.05] valley band.
+        if (elevMeters >= 0) {
+            if (Math.abs(weirdness) < 0.065f) {
+                weirdness = weirdness >= 0.0f ? 0.065f : -0.065f;
+            }
+        } else if (elevMeters >= -160 && Math.abs(weirdness) < 0.085f && cNoise > -0.05f) {
+            continentalness = 0.02f;
+            erosion = clamp(erosion, -0.35f, 0.40f);
+            weirdness = 0.0f;
         }
 
         // 3D underground cave biome depth mapping
@@ -647,7 +655,7 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
         boolean isOcean = elevMeters < 0;
         boolean isBeach = elevMeters >= 0 && elevMeters <= 32;
         boolean isMountain = elevMeters > 1200 || slope > 0.45f;
-        boolean isRiver = elevMeters >= 30 && elevMeters < 320 && Math.abs(weirdness) < 0.045f;
+        boolean isRiver = elevMeters < 0 && elevMeters >= -160 && Math.abs(weirdness) < 0.085f;
 
         List<CustomBiomeEntry> candidates = new ArrayList<>();
         double bestScore = Double.MAX_VALUE;
