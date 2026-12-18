@@ -125,6 +125,22 @@ public class InfiniteTensor {
     }
 
     /**
+     * Thread-safe, lock-free check for whether all windows intersecting {@code [start, end)} are cached.
+     */
+    public boolean isRangeCached(int[] start, int[] end) {
+        int[][] pixelRange = buildRange(start, end);
+        int[] lo = outputWindow.getLowestIntersection(pixelRange);
+        int[] hi = outputWindow.getHighestIntersection(pixelRange);
+        final boolean[] allCached = {true};
+        iterateWindows(lo, hi, wi -> {
+            if (allCached[0] && !store.isWindowCachedThreadSafe(id, wi)) {
+                allCached[0] = false;
+            }
+        });
+        return allCached[0];
+    }
+
+    /**
      * Ensures every window intersecting {@code pixelRange} is present in the cache.
      * Recursively ensures upstream dependencies are computed first.
      */
