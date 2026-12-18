@@ -129,3 +129,4 @@ __pycache__/
 *.pyc
 fabric/config/
 fabric/logs/
+**/.eclipse
