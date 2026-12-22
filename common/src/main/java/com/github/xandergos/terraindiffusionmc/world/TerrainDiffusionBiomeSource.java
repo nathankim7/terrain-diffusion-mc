@@ -178,7 +178,7 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
                     if (keyOpt.isPresent()) {
                         ResourceKey<Biome> key = keyOpt.get();
                         possibleByKey.putIfAbsent(key, holder);
-                        if (!paramKeys.contains(key) && !isModSparseBiome(key)) {
+                        if (override == null && !paramKeys.contains(key) && !isModSparseBiome(key)) {
                             extraCustom.add(toCustomEntry(holder));
                         }
                     }
@@ -461,9 +461,12 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
         float weirdness = clamp(wNoise * 2.35f, -0.95f, 0.95f);
         float depth = 0.0f;
 
-        // Rivers ONLY occur where terrain is genuinely submerged below sea level (elevMeters < 0 -> y < 63),
-        // because TerrainDiffusionDensityFunction follows the ONNX heightmap and does not carve water
-        // channels above sea level. Dry land (elevMeters >= 0) must stay outside the [-0.05, 0.05] valley band.
+        // Rivers ONLY occur where terrain is genuinely submerged below sea level
+        // (elevMeters < 0 -> y < 63),
+        // because TerrainDiffusionDensityFunction follows the ONNX heightmap and does
+        // not carve water
+        // channels above sea level. Dry land (elevMeters >= 0) must stay outside the
+        // [-0.05, 0.05] valley band.
         if (elevMeters >= 0) {
             if (Math.abs(weirdness) < 0.065f) {
                 weirdness = weirdness >= 0.0f ? 0.065f : -0.065f;
@@ -528,7 +531,8 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
     }
 
     private static float[] resolveTemperatureAndHumidity(
-            boolean hasClimate, float tempC, float precip, short baseBiomeId, short elevMeters, int blockX, int blockZ) {
+            boolean hasClimate, float tempC, float precip, short baseBiomeId, short elevMeters, int blockX,
+            int blockZ) {
         float tNoise = TEMP_JITTER_NOISE.GetNoise(blockX, blockZ);
         float hNoise = HUMIDITY_NOISE.GetNoise(blockX, blockZ);
 
@@ -661,8 +665,10 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
         double bestScore = Double.MAX_VALUE;
 
         for (CustomBiomeEntry entry : customBiomes) {
-            // Respect ocean/land tag if custom biome is explicitly tagged as ocean
-            if (entry.isOcean() != isOcean) {
+            // Respect ocean/land tag if custom biome is explicitly tagged as ocean. Let
+            // rivers bypass this check (because they are also submerged) unless tag doesn't
+            // match elevation
+            if (entry.isRiver() ? !isRiver : entry.isOcean() != isOcean) {
                 continue;
             }
             if (entry.isBeach() && !isBeach && elevMeters > 60) {
@@ -714,6 +720,10 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
     public Pair<BlockPos, Holder<Biome>> findClosestBiome3d(BlockPos origin, int radius,
             int horizontalBlockCheckInterval, int verticalBlockCheckInterval, Predicate<Holder<Biome>> predicate,
             Climate.Sampler noiseSampler, LevelReader world) {
+        if (possibleBiomes().stream().noneMatch(predicate)) {
+            return null;
+        }
+
         int minY = world != null ? world.getMinBuildHeight() : LOCATE_MIN_Y;
         int maxY = world != null ? world.getMaxBuildHeight() - 1 : LOCATE_MAX_Y;
         int vStep = Math.max(4, verticalBlockCheckInterval);
@@ -745,10 +755,12 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
     /**
      * Bounded square-ring search for biome location.
      *
-     * <p>When a synthetic {@code TestHeightmapSupplier} is installed (without a
+     * <p>
+     * When a synthetic {@code TestHeightmapSupplier} is installed (without a
      * {@code TestCoarseSupplier}), samples full-resolution {@link #getNoiseBiome}
      * capped at {@code LOCATE_MAX_TILES}. On the real ONNX {@code WorldPipeline},
-     * never triggers uncached high-resolution 256x256 tile inference: uses already-cached
+     * never triggers uncached high-resolution 256x256 tile inference: uses
+     * already-cached
      * tiles first and otherwise samples the cheap coarse pipeline stage (with
      * {@code allowComputeCoarse == false} during stronghold ring placement so
      * spawn chunk generation never stalls on out-of-range tiles).
@@ -827,7 +839,10 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
                     if (cachedData != null && cachedData.heightmap != null) {
                         for (int y : ys) {
                             Holder<Biome> b = classifyFromHeightmap(
-                                    state, cachedData, blockStartX, blockStartZ, bx, y, bz);
+                                    state, cachedData, blockStartX, blockStartZ,
+                                    QuartPos.toBlock(QuartPos.fromBlock(bx)),
+                                    QuartPos.toBlock(QuartPos.fromBlock(y)),
+                                    QuartPos.toBlock(QuartPos.fromBlock(bz)));
                             if (b != null && predicate.test(b)) {
                                 long d = (long) dx * dx + (long) dz * dz + (long) (y - ys[0]) * (y - ys[0]);
                                 if (d < bestDist) {
@@ -856,8 +871,16 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
 
                     for (int y : ys) {
                         Holder<Biome> b = classifyAtBlock(
-                                state, bx, y, bz, sample.elevMeters, (short) 1, 0.0f,
-                                sample.tempC, sample.precip, true);
+                                state,
+                                QuartPos.toBlock(QuartPos.fromBlock(bx)),
+                                QuartPos.toBlock(QuartPos.fromBlock(y)),
+                                QuartPos.toBlock(QuartPos.fromBlock(bz)),
+                                sample.elevMeters,
+                                (short) 1,
+                                0.0f,
+                                sample.tempC,
+                                sample.precip,
+                                true);
                         if (b != null && predicate.test(b)) {
                             long d = (long) dx * dx + (long) dz * dz + (long) (y - ys[0]) * (y - ys[0]);
                             if (d < bestDist) {

@@ -49,6 +49,8 @@ public final class TerrainDiffusionLifecycle {
 
     /**
      * Runs common mod initialization once per loader.
+     * Downloads for diffusion models occur at this step, but only if system
+     * property `skipModelInit` is `false`.
      */
     public static synchronized void initialize() {
         if (initialized) {

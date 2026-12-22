@@ -9,7 +9,7 @@ import net.minecraft.world.level.levelgen.DensityFunction;
 
 public class TerrainDiffusionDensityFunction implements DensityFunction {
 
-    private static final int SCALE_6_SURFACE_TOP_EXCLUSIVE = 2032;
+    public static final int MAX_Y_1_21_1 = 2032;
 
     public static final MapCodec<TerrainDiffusionDensityFunction> CODEC = MapCodec
             .unit(TerrainDiffusionDensityFunction::new);
@@ -53,16 +53,8 @@ public class TerrainDiffusionDensityFunction implements DensityFunction {
      * Minecraft 1.21.1 cannot build above y=2031, so only scale 6 saturates at
      * that legal exclusive top; HeightConverter itself retains the raw model range.
      */
-    public static int surfaceYForScale(short meters, int configuredScale) {
-        int scale = WorldScaleManager.clampScale(configuredScale);
-        int targetHeight = HeightConverter.convertToMinecraftHeight(meters, scale);
-        return scale == WorldScaleManager.MAX_SCALE
-                ? Math.min(targetHeight, SCALE_6_SURFACE_TOP_EXCLUSIVE)
-                : targetHeight;
-    }
-
     public static double densityForScale(short meters, int blockY, int configuredScale) {
-        return surfaceYForScale(meters, configuredScale) - blockY;
+        return Math.min(HeightConverter.convertToMinecraftHeight(meters, configuredScale), MAX_Y_1_21_1) - blockY;
     }
 
     private static final class FillContext {

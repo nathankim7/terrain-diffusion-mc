@@ -7,7 +7,8 @@ import java.util.concurrent.atomic.AtomicLong;
 /**
  * In-memory factory and LRU cache for {@link InfiniteTensor} window outputs.
  *
- * <p>Each tensor registered with this store maintains its own ordered map of
+ * <p>
+ * Each tensor registered with this store maintains its own ordered map of
  * window index → FloatTensor, with LRU eviction governed by the per-tensor
  * cache limit supplied at creation time.
  */
@@ -16,7 +17,10 @@ public class MemoryTileStore {
     /** Window cache per tensor id: access-order LinkedHashMap for LRU. */
     private final Map<String, LinkedHashMap<List<Integer>, FloatTensor>> windowCaches = new HashMap<>();
 
-    /** Thread-safe mirror of cached window keys per tensor id for lock-free cache probes. */
+    /**
+     * Thread-safe mirror of cached window keys per tensor id for lock-free cache
+     * probes.
+     */
     private final Map<String, Set<List<Integer>>> concurrentCachedKeys = new ConcurrentHashMap<>();
 
     /** Tracked byte count per tensor id. */
@@ -35,12 +39,12 @@ public class MemoryTileStore {
      * Creates a non-batched InfiniteTensor, or returns the existing one if already
      * registered under {@code id}.
      *
-     * @param id            unique name for this tensor
-     * @param shape         per-dimension size; {@code null} = unbounded
-     * @param function      window compute function
-     * @param outputWindow  sliding window specification for outputs
-     * @param deps          upstream dependency tensors (may be empty)
-     * @param depWindows    how to slice each dependency for a window index
+     * @param id              unique name for this tensor
+     * @param shape           per-dimension size; {@code null} = unbounded
+     * @param function        window compute function
+     * @param outputWindow    sliding window specification for outputs
+     * @param deps            upstream dependency tensors (may be empty)
+     * @param depWindows      how to slice each dependency for a window index
      * @param cacheLimitBytes soft LRU limit; {@code Long.MAX_VALUE} = unlimited
      */
     public InfiniteTensor getOrCreate(
@@ -52,7 +56,8 @@ public class MemoryTileStore {
             TensorWindow[] depWindows,
             long cacheLimitBytes) {
 
-        if (tensors.containsKey(id)) return tensors.get(id);
+        if (tensors.containsKey(id))
+            return tensors.get(id);
 
         InfiniteTensor tensor = new InfiniteTensor(
                 id, shape, outputWindow, function, null, 0,
@@ -76,7 +81,8 @@ public class MemoryTileStore {
             long cacheLimitBytes,
             int batchSize) {
 
-        if (tensors.containsKey(id)) return tensors.get(id);
+        if (tensors.containsKey(id))
+            return tensors.get(id);
 
         InfiniteTensor tensor = new InfiniteTensor(
                 id, shape, outputWindow, null, batchFunction, batchSize,
@@ -90,7 +96,7 @@ public class MemoryTileStore {
         // access-order LinkedHashMap for LRU eviction
         windowCaches.put(id, new LinkedHashMap<>(16, 0.75f, true));
         concurrentCachedKeys.put(id, ConcurrentHashMap.newKeySet());
-        cacheSizes.put(id, new long[]{0L});
+        cacheSizes.put(id, new long[] { 0L });
     }
 
     // -------------------------------------------------------------------------
@@ -123,10 +129,12 @@ public class MemoryTileStore {
     }
 
     void evictIfNeeded(String id, long limitBytes) {
-        if (limitBytes == Long.MAX_VALUE) return;
+        if (limitBytes == Long.MAX_VALUE)
+            return;
         LinkedHashMap<List<Integer>, FloatTensor> cache = windowCaches.get(id);
         long[] size = cacheSizes.get(id);
-        if (cache == null) return;
+        if (cache == null)
+            return;
 
         // Keep at least one entry even if it exceeds the limit.
         Iterator<Map.Entry<List<Integer>, FloatTensor>> it = cache.entrySet().iterator();
@@ -143,13 +151,9 @@ public class MemoryTileStore {
 
     FloatTensor getCachedWindow(String id, int[] windowIndex) {
         LinkedHashMap<List<Integer>, FloatTensor> cache = windowCaches.get(id);
-        if (cache == null) return null;
+        if (cache == null)
+            return null;
         return cache.get(toKey(windowIndex));
-    }
-
-    boolean isWindowCached(String id, int[] windowIndex) {
-        LinkedHashMap<List<Integer>, FloatTensor> cache = windowCaches.get(id);
-        return cache != null && cache.containsKey(toKey(windowIndex));
     }
 
     public boolean isWindowCachedThreadSafe(String id, int[] windowIndex) {
@@ -182,7 +186,8 @@ public class MemoryTileStore {
 
     private static List<Integer> toKey(int[] windowIndex) {
         List<Integer> key = new ArrayList<>(windowIndex.length);
-        for (int v : windowIndex) key.add(v);
+        for (int v : windowIndex)
+            key.add(v);
         return key;
     }
 }

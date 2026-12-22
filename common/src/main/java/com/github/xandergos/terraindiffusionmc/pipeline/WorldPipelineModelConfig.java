@@ -103,15 +103,16 @@ public final class WorldPipelineModelConfig {
     }
 
     private static ConfigJson loadConfig() {
-        if (Boolean.getBoolean("terraindiffusion.skipModelInit")) {
+        try {
+            if (!Boolean.getBoolean("terraindiffusion.skipModelInit")) {
+                ModelAssetManager.ensureAssetsReady();
+            }
+
             Path configPath = ModelAssetManager.resolveAssetPath(CONFIG_FILE_NAME);
             if (!Files.exists(configPath)) {
                 return createTestDefaultConfig();
             }
-        }
-        try {
-            ModelAssetManager.ensureAssetsReady();
-            Path configPath = ModelAssetManager.resolveAssetPath(CONFIG_FILE_NAME);
+
             try (Reader configReader = Files.newBufferedReader(configPath, StandardCharsets.UTF_8)) {
                 ConfigJson config = GSON.fromJson(configReader, ConfigJson.class);
                 validateConfig(config);

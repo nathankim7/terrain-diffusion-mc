@@ -129,6 +129,11 @@ public final class LocalTerrainProvider {
 
     public static void clearTestHeightmapSupplier() {
         TEST_HEIGHTMAP_SUPPLIER = null;
+        synchronized (INIT_LOCK) {
+            if (INSTANCE != null && INSTANCE.pipeline == null) {
+                INSTANCE = null;
+            }
+        }
         CACHE.clear();
         PENDING.clear();
         COARSE_CACHE.clear();
@@ -308,8 +313,10 @@ public final class LocalTerrainProvider {
      * Samples coarse elevation and climate for {@code (blockX, blockZ)} without
      * running the base or decoder diffusion models.
      *
-     * <p>When {@code allowCompute} is false, only already-cached coarse data is
-     * read (never triggering ONNX inference or blocking on {@code INFERENCE_EXECUTOR}).
+     * <p>
+     * When {@code allowCompute} is false, only already-cached coarse data is
+     * read (never triggering ONNX inference or blocking on
+     * {@code INFERENCE_EXECUTOR}).
      */
     public static CoarseSample sampleCoarseAtBlock(int blockX, int blockZ, boolean allowCompute) {
         int[] coarseCoords = blockToCoarseCoords(blockX, blockZ);
@@ -346,9 +353,11 @@ public final class LocalTerrainProvider {
                 if (existing != null) {
                     return existing;
                 }
-                if (!allowCompute && !provider.pipeline.isCoarseRangeCached(ci, cj, ci + 1, cj + 1)) {
+
+                if (!allowCompute) {
                     return null;
                 }
+
                 FloatTensor slice = provider.pipeline.getCoarseSlice(ci, cj, ci + 1, cj + 1);
                 populateCoarseCache(slice, ci, cj, ci + 1, cj + 1);
                 return COARSE_CACHE.get(key);
@@ -359,13 +368,19 @@ public final class LocalTerrainProvider {
         }
     }
 
+    /**
+     * @return A hash of a row-column index pair as a single long; last 32 bits of
+     *         row followed by last 32 bits of column.
+     */
     private static long coarseCacheKey(int ci, int cj) {
         return (((long) ci) << 32) ^ (cj & 0xffffffffL);
     }
 
     private static void putCoarseCache(long key, CoarseSample sample) {
+        // if coarse cache full, evict MAX_CACHE_SIZE_HEADROOM entries
         if (COARSE_CACHE.size() >= MAX_COARSE_CACHE_SIZE) {
-            COARSE_CACHE.clear();
+            COARSE_CACHE.entrySet().stream().limit(MAX_CACHE_SIZE_HEADROOM).map(Map.Entry::getKey)
+                    .forEach(COARSE_CACHE::remove);
         }
         COARSE_CACHE.put(key, sample);
     }
