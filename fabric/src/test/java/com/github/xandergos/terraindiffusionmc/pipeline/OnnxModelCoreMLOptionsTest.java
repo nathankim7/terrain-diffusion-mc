@@ -20,12 +20,12 @@ class OnnxModelCoreMLOptionsTest {
 
         Map<String, String> opts = OnnxModel.buildCoreMLProviderOptions(cacheDir);
 
+        assertTrue(Files.isDirectory(cacheDir));
         assertEquals("MLProgram", opts.get("ModelFormat"));
         assertEquals("CPUAndNeuralEngine", opts.get("MLComputeUnits"));
         assertEquals("0", opts.get("RequireStaticInputShapes"));
         assertEquals("0", opts.get("EnableOnSubgraphs"));
         assertEquals(cacheDir.toAbsolutePath().toString(), opts.get("ModelCacheDirectory"));
-        assertTrue(Files.isDirectory(cacheDir));
     }
 
     @Test
