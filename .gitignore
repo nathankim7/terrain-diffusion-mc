@@ -130,3 +130,7 @@ __pycache__/
 fabric/config/
 fabric/logs/
 **/.eclipse
+
+# Model caches (located in this repo when visualizations are run from root instead of Minecraft)
+fabric/terrain-diffusion-models
+neoforge/terrain-diffusion-models

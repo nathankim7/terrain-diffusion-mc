@@ -43,13 +43,17 @@ import java.util.concurrent.Executors;
  * Embedded and standalone terrain explorer HTTP server. Java port of
  * {@code terrain_diffusion/inference/explorer/server.py}, extended with:
  * <ul>
- *   <li>Coarse elevation histogram endpoints (JSON, CSV, SVG, PNG)</li>
- *   <li>Inferred Minecraft 6D climate and biome views evaluated via {@link TerrainDiffusionBiomeSource}</li>
- *   <li>Biome distribution legends and biome filter dimming</li>
- *   <li>Single-entry detail inference cache for instant mode switching and side-by-side comparison</li>
+ * <li>Coarse elevation histogram endpoints (JSON, CSV, SVG, PNG)</li>
+ * <li>Inferred Minecraft 6D climate and biome views evaluated via
+ * {@link TerrainDiffusionBiomeSource}</li>
+ * <li>Biome distribution legends and biome filter dimming</li>
+ * <li>Single-entry detail inference cache for instant mode switching and
+ * side-by-side comparison</li>
  * </ul>
  *
- * <p>All pipeline calls are routed through {@link LocalTerrainProvider}'s inference thread
+ * <p>
+ * All pipeline calls are routed through {@link LocalTerrainProvider}'s
+ * inference thread
  * for thread safety.
  */
 public final class ExplorerServer {
@@ -57,7 +61,7 @@ public final class ExplorerServer {
     private static final Logger LOG = LoggerFactory.getLogger(ExplorerServer.class);
     private static final Gson GSON = new Gson();
 
-    private static final String[] CHANNEL_NAMES = {"Elev", "p5", "Temp", "T std", "Precip", "Precip CV"};
+    private static final String[] CHANNEL_NAMES = { "Elev", "p5", "Temp", "T std", "Precip", "Precip CV" };
     private static final String[] MC_CHANNEL_KEYS = {
             "mc_biome", "mc_temp", "mc_humid", "mc_cont", "mc_erosion", "mc_weird"
     };
@@ -71,7 +75,8 @@ public final class ExplorerServer {
     private static volatile boolean SCALE_EDITABLE = false;
     private static volatile DetailBundle DETAIL_CACHE;
 
-    private ExplorerServer() {}
+    private ExplorerServer() {
+    }
 
     // =========================================================================
     // Biome source & lifecycle configuration
@@ -86,24 +91,31 @@ public final class ExplorerServer {
         DETAIL_CACHE = null;
     }
 
-    /** Controls whether {@code POST /api/scale} may change {@link WorldScaleManager}'s runtime scale. */
+    /**
+     * Controls whether {@code POST /api/scale} may change
+     * {@link WorldScaleManager}'s runtime scale.
+     */
     public static void setScaleEditable(boolean editable) {
         SCALE_EDITABLE = editable;
     }
 
     /**
-     * Start the server on {@code 127.0.0.1} using the configured port if not already running.
+     * Start the server on {@code 127.0.0.1} using the configured port if not
+     * already running.
      */
     public static synchronized int startIfNotRunning() throws IOException {
-        if (SERVER != null) return SERVER_PORT;
+        if (SERVER != null)
+            return SERVER_PORT;
         return start("127.0.0.1", TerrainDiffusionConfig.explorerPort());
     }
 
     /**
-     * Start the server bound to {@code host:port} if not already running. Returns the bound port.
+     * Start the server bound to {@code host:port} if not already running. Returns
+     * the bound port.
      */
     public static synchronized int start(String host, int port) throws IOException {
-        if (SERVER != null) return SERVER_PORT;
+        if (SERVER != null)
+            return SERVER_PORT;
         InetSocketAddress addr = new InetSocketAddress(host, port);
         HttpServer server = HttpServer.create(addr, 0);
         server.createContext("/", ExplorerServer::handleRoot);
@@ -180,10 +192,10 @@ public final class ExplorerServer {
         final float[] mcWeird;
 
         DetailBundle(long seed, int scale, int centerI, int centerJ, int size, Integer yOverride,
-                     float[] elevFlat, float[] climate, boolean hasMc,
-                     short[] surfaceY, short[] biomeIdx, String[] palette, int[] biomeCounts,
-                     float[] mcTemp, float[] mcHumid, float[] mcCont,
-                     float[] mcErosion, float[] mcDepth, float[] mcWeird) {
+                float[] elevFlat, float[] climate, boolean hasMc,
+                short[] surfaceY, short[] biomeIdx, String[] palette, int[] biomeCounts,
+                float[] mcTemp, float[] mcHumid, float[] mcCont,
+                float[] mcErosion, float[] mcDepth, float[] mcWeird) {
             this.seed = seed;
             this.scale = scale;
             this.centerI = centerI;
@@ -228,9 +240,9 @@ public final class ExplorerServer {
         final float[] mcWeird;
 
         CoarseBiomeGrid(int H, int W, String[] palette, int[] biomeIdx, int[] biomeCounts,
-                        short[] surfaceY, float[] elevMeters, float[] tdTemp, float[] tdPrecip,
-                        float[] mcTemp, float[] mcHumid, float[] mcCont,
-                        float[] mcErosion, float[] mcDepth, float[] mcWeird) {
+                short[] surfaceY, float[] elevMeters, float[] tdTemp, float[] tdPrecip,
+                float[] mcTemp, float[] mcHumid, float[] mcCont,
+                float[] mcErosion, float[] mcDepth, float[] mcWeird) {
             this.H = H;
             this.W = W;
             this.palette = palette;
@@ -255,7 +267,10 @@ public final class ExplorerServer {
 
     /** GET / → serve index.html */
     private static void handleRoot(HttpExchange ex) throws IOException {
-        if (!ex.getRequestMethod().equalsIgnoreCase("GET")) { send405(ex); return; }
+        if (!ex.getRequestMethod().equalsIgnoreCase("GET")) {
+            send405(ex);
+            return;
+        }
         try (InputStream in = ExplorerServer.class.getResourceAsStream(
                 "/assets/terrain-diffusion-mc/explorer/index.html")) {
             if (in == null) {
@@ -274,7 +289,10 @@ public final class ExplorerServer {
 
     /** GET /api/status */
     private static void handleStatus(HttpExchange ex) throws IOException {
-        if (!ex.getRequestMethod().equalsIgnoreCase("GET")) { send405(ex); return; }
+        if (!ex.getRequestMethod().equalsIgnoreCase("GET")) {
+            send405(ex);
+            return;
+        }
         try {
             long seed = LocalTerrainProvider.getSeed();
             Map<String, Object> resp = new LinkedHashMap<>();
@@ -295,7 +313,10 @@ public final class ExplorerServer {
 
     /** POST /api/seed body={seed: string|int} → {seed, seed_signed} */
     private static void handleSeed(HttpExchange ex) throws IOException {
-        if (!ex.getRequestMethod().equalsIgnoreCase("POST")) { send405(ex); return; }
+        if (!ex.getRequestMethod().equalsIgnoreCase("POST")) {
+            send405(ex);
+            return;
+        }
         try {
             String body = readBody(ex, 1024);
             JsonObject data = GSON.fromJson(body, JsonObject.class);
@@ -318,7 +339,10 @@ public final class ExplorerServer {
 
     /** POST /api/new_seed → {seed, seed_signed} */
     private static void handleNewSeed(HttpExchange ex) throws IOException {
-        if (!ex.getRequestMethod().equalsIgnoreCase("POST")) { send405(ex); return; }
+        if (!ex.getRequestMethod().equalsIgnoreCase("POST")) {
+            send405(ex);
+            return;
+        }
         try {
             long newSeed = LocalTerrainProvider.generateRandomSeedFromExplorer();
             DETAIL_CACHE = null;
@@ -333,7 +357,10 @@ public final class ExplorerServer {
 
     /** POST /api/scale body={scale: 1..6} (standalone mode only) */
     private static void handleScale(HttpExchange ex) throws IOException {
-        if (!ex.getRequestMethod().equalsIgnoreCase("POST")) { send405(ex); return; }
+        if (!ex.getRequestMethod().equalsIgnoreCase("POST")) {
+            send405(ex);
+            return;
+        }
         if (!SCALE_EDITABLE) {
             sendError(ex, 403, "Scale cannot be changed while attached to a Minecraft world");
             return;
@@ -359,14 +386,17 @@ public final class ExplorerServer {
     /**
      * GET /api/coarse.png
      * Query params:
-     *   channel: 0..5 OR mc_biome|mc_temp|mc_humid|mc_cont|mc_erosion|mc_weird
-     *   ci0, ci1, cj0, cj1
-     *   ch{0,2,3,4,5}_min/max
-     *   shade=0|1 (biome shading)
-     *   biome_filter=id1,id2
+     * channel: 0..5 OR mc_biome|mc_temp|mc_humid|mc_cont|mc_erosion|mc_weird
+     * ci0, ci1, cj0, cj1
+     * ch{0,2,3,4,5}_min/max
+     * shade=0|1 (biome shading)
+     * biome_filter=id1,id2
      */
     private static void handleCoarsePng(HttpExchange ex) throws IOException {
-        if (!ex.getRequestMethod().equalsIgnoreCase("GET")) { send405(ex); return; }
+        if (!ex.getRequestMethod().equalsIgnoreCase("GET")) {
+            send405(ex);
+            return;
+        }
         try {
             Map<String, String> q = parseQuery(ex.getRequestURI());
             String channelParam = q.getOrDefault("channel", "0").trim().toLowerCase(Locale.ROOT);
@@ -412,12 +442,13 @@ public final class ExplorerServer {
                 }
                 vmin = nanMin(display);
                 vmax = nanMax(display);
-                if (vmax == vmin) vmax = vmin + 1f;
+                if (vmax == vmin)
+                    vmax = vmin + 1f;
                 rgba = applyColormap1D(display, H, W, vmin, vmax, "viridis");
             }
 
             // Optional numeric range filter: dim non-matching pixels to 30%
-            int[] filterChs = {0, 2, 3, 4, 5};
+            int[] filterChs = { 0, 2, 3, 4, 5 };
             boolean filterActive = false;
             for (int ch : filterChs) {
                 if (q.containsKey("ch" + ch + "_min") || q.containsKey("ch" + ch + "_max")) {
@@ -431,11 +462,14 @@ public final class ExplorerServer {
                 for (int ch : filterChs) {
                     Float lo = getFloat(q, "ch" + ch + "_min");
                     Float hi = getFloat(q, "ch" + ch + "_max");
-                    if (lo == null && hi == null) continue;
+                    if (lo == null && hi == null)
+                        continue;
                     float[] chData = coarseChannel(ci0, ci1, cj0, cj1, ch);
                     for (int i = 0; i < H * W; i++) {
-                        if (lo != null && chData[i] < lo) mask[i] = false;
-                        if (hi != null && chData[i] > hi) mask[i] = false;
+                        if (lo != null && chData[i] < lo)
+                            mask[i] = false;
+                        if (hi != null && chData[i] > hi)
+                            mask[i] = false;
                     }
                 }
                 for (int i = 0; i < H * W; i++) {
@@ -464,10 +498,14 @@ public final class ExplorerServer {
     }
 
     /**
-     * GET /api/coarse_data.json — returns all 6 TD channels plus inferred MC biome/climate grids.
+     * GET /api/coarse_data.json — returns all 6 TD channels plus inferred MC
+     * biome/climate grids.
      */
     private static void handleCoarseData(HttpExchange ex) throws IOException {
-        if (!ex.getRequestMethod().equalsIgnoreCase("GET")) { send405(ex); return; }
+        if (!ex.getRequestMethod().equalsIgnoreCase("GET")) {
+            send405(ex);
+            return;
+        }
         try {
             Map<String, String> q = parseQuery(ex.getRequestURI());
             int ci0 = getInt(q, "ci0", -50), ci1 = getInt(q, "ci1", 50);
@@ -521,9 +559,15 @@ public final class ExplorerServer {
         }
     }
 
-    /** GET /api/coarse_biomes.json — biome legend & coverage breakdown for the coarse window. */
+    /**
+     * GET /api/coarse_biomes.json — biome legend & coverage breakdown for the
+     * coarse window.
+     */
     private static void handleCoarseBiomes(HttpExchange ex) throws IOException {
-        if (!ex.getRequestMethod().equalsIgnoreCase("GET")) { send405(ex); return; }
+        if (!ex.getRequestMethod().equalsIgnoreCase("GET")) {
+            send405(ex);
+            return;
+        }
         try {
             Map<String, String> q = parseQuery(ex.getRequestURI());
             int ci0 = getInt(q, "ci0", -50), ci1 = getInt(q, "ci1", 50);
@@ -542,7 +586,10 @@ public final class ExplorerServer {
 
     /** GET /api/coarse_stats */
     private static void handleCoarseStats(HttpExchange ex) throws IOException {
-        if (!ex.getRequestMethod().equalsIgnoreCase("GET")) { send405(ex); return; }
+        if (!ex.getRequestMethod().equalsIgnoreCase("GET")) {
+            send405(ex);
+            return;
+        }
         try {
             Map<String, String> q = parseQuery(ex.getRequestURI());
             int ci0 = getInt(q, "ci0", -50), ci1 = getInt(q, "ci1", 50);
@@ -567,7 +614,10 @@ public final class ExplorerServer {
 
     /** GET /api/coarse_histogram.{json,csv,svg,png} */
     private static void handleCoarseHistogram(HttpExchange ex, String format) throws IOException {
-        if (!ex.getRequestMethod().equalsIgnoreCase("GET")) { send405(ex); return; }
+        if (!ex.getRequestMethod().equalsIgnoreCase("GET")) {
+            send405(ex);
+            return;
+        }
         try {
             Map<String, String> q = parseQuery(ex.getRequestURI());
             int ci0 = getInt(q, "ci0", -50), ci1 = getInt(q, "ci1", 50);
@@ -635,10 +685,14 @@ public final class ExplorerServer {
     /**
      * GET /api/detail.png
      * Query params: ci, cj, detail_size, pan_i, pan_j, mode, shade, biome_filter, y
-     * Modes: relief, elevation, temperature, precip, mc_biome, mc_temp, mc_humid, mc_cont, mc_erosion, mc_weird, mc_depth
+     * Modes: relief, elevation, temperature, precip, mc_biome, mc_temp, mc_humid,
+     * mc_cont, mc_erosion, mc_weird, mc_depth
      */
     private static void handleDetailPng(HttpExchange ex) throws IOException {
-        if (!ex.getRequestMethod().equalsIgnoreCase("GET")) { send405(ex); return; }
+        if (!ex.getRequestMethod().equalsIgnoreCase("GET")) {
+            send405(ex);
+            return;
+        }
         try {
             if (LocalTerrainProvider.isCoarseOnly()) {
                 sendError(ex, 503, "Detail view is unavailable in --coarse-only mode");
@@ -662,13 +716,15 @@ public final class ExplorerServer {
             if (mode.equals("elevation")) {
                 vmin = nanMin(b.elevFlat);
                 vmax = nanMax(b.elevFlat);
-                if (vmax == vmin) vmax = vmin + 1f;
+                if (vmax == vmin)
+                    vmax = vmin + 1f;
                 rgba = applyColormap1D(b.elevFlat, H, W, vmin, vmax, "terrain");
             } else if (mode.equals("temperature") && b.climate != null) {
                 float[] temp = Arrays.copyOfRange(b.climate, 0, H * W);
                 vmin = nanMin(temp);
                 vmax = nanMax(temp);
-                if (vmax == vmin) vmax = vmin + 1f;
+                if (vmax == vmin)
+                    vmax = vmin + 1f;
                 rgba = applyColormap1D(temp, H, W, vmin, vmax, "rdbu_r");
             } else if (mode.equals("precip") && b.climate != null) {
                 float[] precip = new float[H * W];
@@ -678,7 +734,8 @@ public final class ExplorerServer {
                 }
                 vmin = nanMin(precip);
                 vmax = nanMax(precip);
-                if (vmax == vmin) vmax = vmin + 1f;
+                if (vmax == vmin)
+                    vmax = vmin + 1f;
                 rgba = applyColormap1D(precip, H, W, vmin, vmax, "viridis");
             } else if (mode.startsWith("mc_")) {
                 if (!b.hasMc) {
@@ -729,9 +786,15 @@ public final class ExplorerServer {
         }
     }
 
-    /** GET /api/detail_biomes.json — biome distribution legend for the active detail region. */
+    /**
+     * GET /api/detail_biomes.json — biome distribution legend for the active detail
+     * region.
+     */
     private static void handleDetailBiomes(HttpExchange ex) throws IOException {
-        if (!ex.getRequestMethod().equalsIgnoreCase("GET")) { send405(ex); return; }
+        if (!ex.getRequestMethod().equalsIgnoreCase("GET")) {
+            send405(ex);
+            return;
+        }
         try {
             if (LocalTerrainProvider.isCoarseOnly()) {
                 sendError(ex, 503, "Detail view is unavailable in --coarse-only mode");
@@ -762,7 +825,10 @@ public final class ExplorerServer {
      * int16-LE elevation (H*W*2) + float32-LE temperature (H*W*4).
      */
     private static void handleDetailRaw(HttpExchange ex) throws IOException {
-        if (!ex.getRequestMethod().equalsIgnoreCase("GET")) { send405(ex); return; }
+        if (!ex.getRequestMethod().equalsIgnoreCase("GET")) {
+            send405(ex);
+            return;
+        }
         try {
             if (LocalTerrainProvider.isCoarseOnly()) {
                 sendError(ex, 503, "Detail view is unavailable in --coarse-only mode");
@@ -789,7 +855,8 @@ public final class ExplorerServer {
             byte[] payload;
             if (hasTemp) {
                 ByteBuffer tempBuf = ByteBuffer.allocate(H * W * 4).order(ByteOrder.LITTLE_ENDIAN);
-                for (int i = 0; i < H * W; i++) tempBuf.putFloat(b.climate[i]);
+                for (int i = 0; i < H * W; i++)
+                    tempBuf.putFloat(b.climate[i]);
                 payload = new byte[elevBuf.capacity() + tempBuf.capacity()];
                 System.arraycopy(elevBuf.array(), 0, payload, 0, elevBuf.capacity());
                 System.arraycopy(tempBuf.array(), 0, payload, elevBuf.capacity(), tempBuf.capacity());
@@ -814,23 +881,30 @@ public final class ExplorerServer {
     }
 
     /**
-     * GET /api/detail_mc_raw — compact combined binary bundle for instant linked hover
-     * across TD Elevation, TD Temp, TD Precip, MC 6D climate, and inferred MC Biome.
+     * GET /api/detail_mc_raw — compact combined binary bundle for instant linked
+     * hover
+     * across TD Elevation, TD Temp, TD Precip, MC 6D climate, and inferred MC
+     * Biome.
      *
-     * <p>Binary layout (little-endian):
+     * <p>
+     * Binary layout (little-endian):
      * <ol>
-     *   <li>uint32 paletteJsonLen</li>
-     *   <li>UTF-8 JSON: {@code {palette:[id], names:[name], colors:[#hex]}}</li>
-     *   <li>int16[gH*gW] elevMeters</li>
-     *   <li>float32[gH*gW] tdTemp</li>
-     *   <li>float32[gH*gW] tdPrecip</li>
-     *   <li>int16[gH*gW] surfaceY</li>
-     *   <li>uint16[gH*gW] biomeIdx</li>
-     *   <li>int16[6*gH*gW] quantized MC climate (scale=10000): temp, humid, cont, erosion, depth, weird</li>
+     * <li>uint32 paletteJsonLen</li>
+     * <li>UTF-8 JSON: {@code {palette:[id], names:[name], colors:[#hex]}}</li>
+     * <li>int16[gH*gW] elevMeters</li>
+     * <li>float32[gH*gW] tdTemp</li>
+     * <li>float32[gH*gW] tdPrecip</li>
+     * <li>int16[gH*gW] surfaceY</li>
+     * <li>uint16[gH*gW] biomeIdx</li>
+     * <li>int16[6*gH*gW] quantized MC climate (scale=10000): temp, humid, cont,
+     * erosion, depth, weird</li>
      * </ol>
      */
     private static void handleDetailMcRaw(HttpExchange ex) throws IOException {
-        if (!ex.getRequestMethod().equalsIgnoreCase("GET")) { send405(ex); return; }
+        if (!ex.getRequestMethod().equalsIgnoreCase("GET")) {
+            send405(ex);
+            return;
+        }
         try {
             if (LocalTerrainProvider.isCoarseOnly()) {
                 sendError(ex, 503, "Detail view is unavailable in --coarse-only mode");
@@ -915,7 +989,7 @@ public final class ExplorerServer {
                         buf.putShort(b.biomeIdx[sr * W + c * stride]);
                     }
                 }
-                float[][] mcPlanes = {b.mcTemp, b.mcHumid, b.mcCont, b.mcErosion, b.mcDepth, b.mcWeird};
+                float[][] mcPlanes = { b.mcTemp, b.mcHumid, b.mcCont, b.mcErosion, b.mcDepth, b.mcWeird };
                 for (float[] plane : mcPlanes) {
                     for (int r = 0; r < gH; r++) {
                         int sr = r * stride;
@@ -953,7 +1027,7 @@ public final class ExplorerServer {
     // Pipeline & TerrainDiffusionBiomeSource helpers
     // =========================================================================
 
-    private static synchronized DetailBundle getOrComputeDetail(
+    private static DetailBundle getOrComputeDetail(
             int ci, int cj, int detailSize, int panI, int panJ,
             boolean needClimate, Integer yOverride) throws Exception {
         long seed = LocalTerrainProvider.getSeed();
@@ -1010,8 +1084,10 @@ public final class ExplorerServer {
                     float precip = Math.max(0f, climate[2 * plane + idx]);
 
                     BiomeClimateSample sample = yOverride != null
-                            ? bs.sampleBiomeAndClimate(blockX, yOverride, blockZ, elevMeters, (short) 1, slope, tempC, precip, true)
-                            : bs.sampleSurfaceBiomeAndClimate(blockX, blockZ, elevMeters, (short) 1, slope, tempC, precip, true);
+                            ? bs.sampleBiomeAndClimate(blockX, yOverride, blockZ, elevMeters, (short) 1, slope, tempC,
+                                    precip, true)
+                            : bs.sampleSurfaceBiomeAndClimate(blockX, blockZ, elevMeters, (short) 1, slope, tempC,
+                                    precip, true);
 
                     String id = sample.biomeId().toString();
                     Integer bi = paletteMap.get(id);
@@ -1033,7 +1109,8 @@ public final class ExplorerServer {
             }
             palette = paletteMap.keySet().toArray(new String[0]);
             biomeCounts = new int[countsList.size()];
-            for (int i = 0; i < countsList.size(); i++) biomeCounts[i] = countsList.get(i);
+            for (int i = 0; i < countsList.size(); i++)
+                biomeCounts[i] = countsList.get(i);
         }
 
         DetailBundle bundle = new DetailBundle(seed, scale, centerI, centerJ, detailSize, yOverride,
@@ -1043,20 +1120,24 @@ public final class ExplorerServer {
         return bundle;
     }
 
-    private static CoarseBiomeGrid computeCoarseBiomes(int ci0, int ci1, int cj0, int cj1, Integer yOverride) throws Exception {
-        if (BIOME_SOURCE == null) return null;
+    private static CoarseBiomeGrid computeCoarseBiomes(int ci0, int ci1, int cj0, int cj1, Integer yOverride)
+            throws Exception {
+        if (BIOME_SOURCE == null)
+            return null;
         FloatTensor slice = LocalTerrainProvider.getPipelineCoarse(ci0, cj0, ci1, cj1);
         return computeCoarseBiomesFromSlice(slice, ci0, ci1, cj0, cj1, yOverride);
     }
 
     /**
-     * Evaluates {@link TerrainDiffusionBiomeSource} at the center block of each coarse pixel
+     * Evaluates {@link TerrainDiffusionBiomeSource} at the center block of each
+     * coarse pixel
      * with {@code slope=0}, matching {@code TerrainDiffusionBiomeSource.locate()}.
      */
     private static CoarseBiomeGrid computeCoarseBiomesFromSlice(
             FloatTensor slice, int ci0, int ci1, int cj0, int cj1, Integer yOverride) {
         TerrainDiffusionBiomeSource bs = BIOME_SOURCE;
-        if (bs == null) return null;
+        if (bs == null)
+            return null;
 
         int H = ci1 - ci0, W = cj1 - cj0;
         int plane = H * W;
@@ -1096,8 +1177,10 @@ public final class ExplorerServer {
                 tdPrecip[px] = precip;
 
                 BiomeClimateSample sample = yOverride != null
-                        ? bs.sampleBiomeAndClimate(blockX, yOverride, blockZ, elevShort, (short) 1, 0f, tempC, precip, true)
-                        : bs.sampleSurfaceBiomeAndClimate(blockX, blockZ, elevShort, (short) 1, 0f, tempC, precip, true);
+                        ? bs.sampleBiomeAndClimate(blockX, yOverride, blockZ, elevShort, (short) 1, 0f, tempC, precip,
+                                true)
+                        : bs.sampleSurfaceBiomeAndClimate(blockX, blockZ, elevShort, (short) 1, 0f, tempC, precip,
+                                true);
 
                 String id = sample.biomeId().toString();
                 Integer bi = paletteMap.get(id);
@@ -1120,7 +1203,8 @@ public final class ExplorerServer {
 
         String[] palette = paletteMap.keySet().toArray(new String[0]);
         int[] counts = new int[countsList.size()];
-        for (int i = 0; i < countsList.size(); i++) counts[i] = countsList.get(i);
+        for (int i = 0; i < countsList.size(); i++)
+            counts[i] = countsList.get(i);
 
         return new CoarseBiomeGrid(H, W, palette, biomeIdx, counts, surfaceY,
                 elevMetersF, tdTemp, tdPrecip, mcTemp, mcHumid, mcCont, mcErosion, mcDepth, mcWeird);
@@ -1202,7 +1286,7 @@ public final class ExplorerServer {
         float[][] rgba = new float[4][n];
         for (int i = 0; i < n; i++) {
             int bi = idxAt.get(i);
-            float[] rgb = (bi >= 0 && bi < colors.length) ? colors[bi] : new float[]{0.5f, 0.5f, 0.5f};
+            float[] rgb = (bi >= 0 && bi < colors.length) ? colors[bi] : new float[] { 0.5f, 0.5f, 0.5f };
             float factor = 1.0f;
             if (hs != null) {
                 factor = 0.65f + 0.35f * hs[i];
@@ -1277,9 +1361,15 @@ public final class ExplorerServer {
             float t = (data[i] - vmin) / (vmax - vmin);
             float[] rgb;
             switch (cmap) {
-                case "terrain": rgb = Colormaps.terrain(clamp01(t)); break;
-                case "rdbu_r":  rgb = Colormaps.rdBuR(clamp01(t));   break;
-                default:        rgb = Colormaps.viridis(clamp01(t)); break;
+                case "terrain":
+                    rgb = Colormaps.terrain(clamp01(t));
+                    break;
+                case "rdbu_r":
+                    rgb = Colormaps.rdBuR(clamp01(t));
+                    break;
+                default:
+                    rgb = Colormaps.viridis(clamp01(t));
+                    break;
             }
             rgba[0][i] = rgb[0];
             rgba[1][i] = rgb[1];
@@ -1306,7 +1396,8 @@ public final class ExplorerServer {
     }
 
     private static Set<String> parseBiomeFilter(String raw) {
-        if (raw == null || raw.isBlank()) return Set.of();
+        if (raw == null || raw.isBlank())
+            return Set.of();
         Set<String> set = new HashSet<>();
         for (String part : raw.split(",")) {
             String id = part.trim();
@@ -1322,7 +1413,9 @@ public final class ExplorerServer {
         ex.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
         ex.getResponseHeaders().set("Cache-Control", "no-store");
         ex.sendResponseHeaders(status, body.length);
-        try (OutputStream os = ex.getResponseBody()) { os.write(body); }
+        try (OutputStream os = ex.getResponseBody()) {
+            os.write(body);
+        }
         ex.close();
     }
 
@@ -1346,7 +1439,8 @@ public final class ExplorerServer {
     private static Map<String, String> parseQuery(URI uri) {
         Map<String, String> map = new HashMap<>();
         String rawQuery = uri.getRawQuery();
-        if (rawQuery == null || rawQuery.isEmpty()) return map;
+        if (rawQuery == null || rawQuery.isEmpty())
+            return map;
         for (String pair : rawQuery.split("&")) {
             int eq = pair.indexOf('=');
             if (eq >= 0) {
@@ -1366,13 +1460,17 @@ public final class ExplorerServer {
 
     private static float nanMin(float[] arr) {
         float min = Float.MAX_VALUE;
-        for (float v : arr) if (!Float.isNaN(v) && v < min) min = v;
+        for (float v : arr)
+            if (!Float.isNaN(v) && v < min)
+                min = v;
         return min == Float.MAX_VALUE ? 0f : min;
     }
 
     private static float nanMax(float[] arr) {
         float max = -Float.MAX_VALUE;
-        for (float v : arr) if (!Float.isNaN(v) && v > max) max = v;
+        for (float v : arr)
+            if (!Float.isNaN(v) && v > max)
+                max = v;
         return max == -Float.MAX_VALUE ? 0f : max;
     }
 
@@ -1401,7 +1499,8 @@ public final class ExplorerServer {
         List<List<Integer>> grid = new ArrayList<>(H);
         for (int r = 0; r < H; r++) {
             List<Integer> row = new ArrayList<>(W);
-            for (int c = 0; c < W; c++) row.add(flat[r * W + c]);
+            for (int c = 0; c < W; c++)
+                row.add(flat[r * W + c]);
             grid.add(row);
         }
         return grid;
@@ -1411,31 +1510,47 @@ public final class ExplorerServer {
         List<List<Integer>> grid = new ArrayList<>(H);
         for (int r = 0; r < H; r++) {
             List<Integer> row = new ArrayList<>(W);
-            for (int c = 0; c < W; c++) row.add((int) flat[r * W + c]);
+            for (int c = 0; c < W; c++)
+                row.add((int) flat[r * W + c]);
             grid.add(row);
         }
         return grid;
     }
 
     private static int parseIntSafe(String raw, int def) {
-        try { return Integer.parseInt(raw); } catch (NumberFormatException e) { return def; }
+        try {
+            return Integer.parseInt(raw);
+        } catch (NumberFormatException e) {
+            return def;
+        }
     }
 
     private static int getInt(Map<String, String> q, String key, int def) {
         String v = q.get(key);
-        if (v == null) return def;
+        if (v == null)
+            return def;
         return parseIntSafe(v, def);
     }
 
     private static Integer getNullableInt(Map<String, String> q, String key) {
         String v = q.get(key);
-        if (v == null || v.isBlank()) return null;
-        try { return Integer.parseInt(v); } catch (NumberFormatException e) { return null; }
+        if (v == null || v.isBlank())
+            return null;
+        try {
+            return Integer.parseInt(v);
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 
     private static Float getFloat(Map<String, String> q, String key) {
         String v = q.get(key);
-        if (v == null || v.isBlank()) return null;
-        try { return Float.parseFloat(v); } catch (NumberFormatException e) { return null; }
+        if (v == null || v.isBlank())
+            return null;
+        try {
+            return Float.parseFloat(v);
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 }
