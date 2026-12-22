@@ -105,7 +105,7 @@ public final class WorldPipelineModelConfig {
     private static ConfigJson loadConfig() {
         try {
             if (!Boolean.getBoolean("terraindiffusion.skipModelInit")) {
-                ModelAssetManager.ensureAssetsReady();
+                ModelAssetManager.ensureMetadataReady();
             }
 
             Path configPath = ModelAssetManager.resolveAssetPath(CONFIG_FILE_NAME);

@@ -232,7 +232,7 @@ public final class LocalTerrainProvider {
      * visualization and elevation histogram tools.
      */
     public static synchronized void initCoarseOnly(long seed) {
-        ModelAssetManager.ensureAssetsReady();
+        ModelAssetManager.ensureCoarseAssetsReady();
         if (INSTANCE != null && INSTANCE.pipeline != null) {
             if (!INSTANCE.pipeline.isCoarseOnly()) {
                 throw new IllegalStateException("LocalTerrainProvider is already initialized with the full pipeline");
