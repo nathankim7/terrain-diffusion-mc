@@ -1083,12 +1083,14 @@ public final class ExplorerServer {
                     float slope = prepared.mcSlope[idx];
                     float tempC = prepared.mcTempC[idx];
                     float precip = prepared.mcPrecip[idx];
+                    boolean nearOcean = prepared.mcNearOcean != null && prepared.mcNearOcean[idx];
+                    boolean riverEnclosed = prepared.mcRiverEnclosed != null && prepared.mcRiverEnclosed[idx];
 
                     BiomeClimateSample sample = yOverride != null
                             ? bs.sampleBiomeAndClimate(blockX, yOverride, blockZ, elevMeters, baseBiomeId, slope, tempC,
-                                    precip, true)
+                                    precip, true, nearOcean, riverEnclosed)
                             : bs.sampleSurfaceBiomeAndClimate(blockX, blockZ, elevMeters, baseBiomeId, slope, tempC,
-                                    precip, true);
+                                    precip, true, nearOcean, riverEnclosed);
 
                     String id = sample.biomeId().toString();
                     Integer bi = paletteMap.get(id);

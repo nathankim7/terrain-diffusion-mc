@@ -210,6 +210,239 @@ public class DatapackCompatEvalTest {
     }
 
     @Test
+    void heightConverterPhase2OceanDepthAndLandRounding() {
+        // Ocean drops decisively away from sea level without the +10 flattening offset
+        assertEquals(61, HeightConverter.convertToMinecraftHeight((short) -1, 2));
+        assertEquals(60, HeightConverter.convertToMinecraftHeight((short) -4, 2));
+        assertEquals(59, HeightConverter.convertToMinecraftHeight((short) -9, 2));
+        assertEquals(-38, HeightConverter.convertToMinecraftHeight((short) -10_000, 2));
+        assertTrue(HeightConverter.convertToMinecraftHeight((short) -10_000, 2) > -55,
+                "Deepest ocean floor must remain above bedrock");
+
+        // Land rounds to nearest block instead of truncating [0, 14] m completely flat at scale 2
+        assertEquals(63, HeightConverter.convertToMinecraftHeight((short) 0, 2));
+        assertEquals(63, HeightConverter.convertToMinecraftHeight((short) 7, 2));
+        assertEquals(64, HeightConverter.convertToMinecraftHeight((short) 8, 2));
+        assertEquals(64, HeightConverter.convertToMinecraftHeight((short) 14, 2));
+    }
+
+    @Test
+    void phase1BiomeQualitativesGuardrails() throws Exception {
+        int previousScale = WorldScaleManager.getCurrentScale();
+        WorldScaleManager.setScaleForTesting(WorldScaleManager.DEFAULT_SCALE);
+        LoadedPacks loaded = null;
+        try {
+            loaded = loadRegistriesWithPacks(List.of(locateCommonResourcesRoot()));
+            WorldPreset preset = loaded.registries.registryOrThrow(Registries.WORLD_PRESET).get(
+                    ResourceLocation.fromNamespaceAndPath("terrain-diffusion-mc",
+                            "terrain_diffusion"));
+            BiomeSource source = preset.overworld().orElseThrow().generator().getBiomeSource();
+            Climate.Sampler sampler = Climate.empty();
+
+            // 1. Deep ocean must never produce mushroom_fields, and shallow open ocean must never produce river.
+            for (short oceanElev : new short[] { -6000, -500, -50 }) {
+                LocalTerrainProvider.setTestHeightmapSupplier((i1, j1, i2, j2) -> uniformTile(i2 - i1, j2 - j1, oceanElev, 12.0f, 900.0f));
+                for (int x = -1024; x <= 1024; x += 32) {
+                    for (int z = -1024; z <= 1024; z += 32) {
+                        Holder<Biome> b = source.getNoiseBiome(
+                                QuartPos.fromBlock(x), QuartPos.fromBlock(64), QuartPos.fromBlock(z), sampler);
+                        assertFalse(b.is(Biomes.MUSHROOM_FIELDS),
+                                "Submerged ocean (" + oceanElev + "m) must never classify as mushroom_fields at " + x + "," + z);
+                        assertFalse(b.is(Biomes.RIVER) || b.is(Biomes.FROZEN_RIVER),
+                                "Open ocean (" + oceanElev + "m) must never classify as river at " + x + "," + z);
+                    }
+                }
+            }
+
+            // 2. Mushroom fields requires macro-ocean isolation when coarse data is available.
+            LocalTerrainProvider.setTestHeightmapSupplier((i1, j1, i2, j2) -> uniformTile(i2 - i1, j2 - j1, (short) 50, 14.0f, 900.0f));
+            LocalTerrainProvider.setTestCoarseSupplier((ci, cj, allowCompute) -> new CoarseSample((short) 200, 14.0f, 900.0f));
+            int inlandMushroom = 0;
+            for (int x = -2048; x <= 2048; x += 32) {
+                for (int z = -2048; z <= 2048; z += 32) {
+                    Holder<Biome> b = source.getNoiseBiome(
+                            QuartPos.fromBlock(x), QuartPos.fromBlock(64), QuartPos.fromBlock(z), sampler);
+                    if (b.is(Biomes.MUSHROOM_FIELDS)) {
+                        inlandMushroom++;
+                    }
+                }
+            }
+            assertEquals(0, inlandMushroom,
+                    "Land surrounded by continental coarse neighbors must not emit mushroom_fields");
+
+            LocalTerrainProvider.setTestCoarseSupplier((ci, cj, allowCompute) -> new CoarseSample((short) -500, 14.0f, 900.0f));
+            LocalTerrainProvider.setTestHeightmapSupplier((i1, j1, i2, j2) -> uniformTile(i2 - i1, j2 - j1, (short) 50, 14.0f, 900.0f));
+            int islandMushroom = 0;
+            for (int x = -2048; x <= 2048; x += 32) {
+                for (int z = -2048; z <= 2048; z += 32) {
+                    Holder<Biome> b = source.getNoiseBiome(
+                            QuartPos.fromBlock(x), QuartPos.fromBlock(64), QuartPos.fromBlock(z), sampler);
+                    if (b.is(Biomes.MUSHROOM_FIELDS)) {
+                        islandMushroom++;
+                    }
+                }
+            }
+            assertTrue(islandMushroom > 0,
+                    "Dry land surrounded by ocean coarse neighbors should be able to emit mushroom_fields");
+            LocalTerrainProvider.clearTestCoarseSupplier();
+
+            // 3. Narrow submerged channel flanked by dry land should still allow rivers.
+            LocalTerrainProvider.setTestHeightmapSupplier((i1, j1, i2, j2) -> {
+                int h = i2 - i1;
+                int w = j2 - j1;
+                short[][] hm = new short[h][w];
+                short[][] bm = new short[h][w];
+                float[] clim = new float[5 * h * w];
+                int plane = h * w;
+                for (int r = 0; r < h; r++) {
+                    for (int c = 0; c < w; c++) {
+                        int x = j1 + c;
+                        int mod = Math.floorMod(x, 64);
+                        hm[r][c] = (mod < 16) ? (short) -20 : (short) 50;
+                        bm[r][c] = (mod < 16) ? (short) 44 : (short) 1;
+                        int idx = r * w + c;
+                        clim[idx] = 14.0f;
+                        clim[plane + idx] = 450.0f;
+                        clim[2 * plane + idx] = 900.0f;
+                        clim[3 * plane + idx] = 45.0f;
+                        clim[4 * plane + idx] = -0.006f;
+                    }
+                }
+                return new HeightmapData(hm, bm, w, h, clim);
+            });
+            int channelRivers = 0;
+            for (int z = -2048; z <= 2048; z += 16) {
+                for (int x = 8; x <= 2048; x += 64) {
+                    Holder<Biome> b = source.getNoiseBiome(
+                            QuartPos.fromBlock(x), QuartPos.fromBlock(60), QuartPos.fromBlock(z), sampler);
+                    if (b.is(Biomes.RIVER) || b.is(Biomes.FROZEN_RIVER)) {
+                        channelRivers++;
+                    }
+                }
+            }
+            assertTrue(channelRivers > 0,
+                    "Narrow submerged channel flanked by dry land should still produce river columns");
+
+            // 4. Flat inland low-elevation terrain (10m, no ocean nearby) must not emit beach or stony_shore.
+            LocalTerrainProvider.setTestHeightmapSupplier((i1, j1, i2, j2) -> uniformTile(i2 - i1, j2 - j1, (short) 10, 14.0f, 900.0f));
+            for (int x = -1024; x <= 1024; x += 32) {
+                for (int z = -1024; z <= 1024; z += 32) {
+                    Holder<Biome> b = source.getNoiseBiome(
+                            QuartPos.fromBlock(x), QuartPos.fromBlock(64), QuartPos.fromBlock(z), sampler);
+                    assertFalse(b.is(Biomes.BEACH) || b.is(Biomes.SNOWY_BEACH) || b.is(Biomes.STONY_SHORE),
+                            "Inland 10m terrain without nearby ocean must not emit coastal biome " + b + " at " + x + "," + z);
+                }
+            }
+
+            // 5. Flat low-elevation coastline (10m next to -10m inside the tile, slope == 0) must not emit stony_shore.
+            LocalTerrainProvider.setTestHeightmapSupplier((i1, j1, i2, j2) -> {
+                int h = i2 - i1;
+                int w = j2 - j1;
+                short[][] hm = new short[h][w];
+                short[][] bm = new short[h][w];
+                float[] clim = new float[5 * h * w];
+                int plane = h * w;
+                for (int r = 0; r < h; r++) {
+                    for (int c = 0; c < w; c++) {
+                        int x = j1 + c;
+                        hm[r][c] = (x < 128) ? (short) -10 : (short) 10;
+                        bm[r][c] = (x < 128) ? (short) 44 : (short) 1;
+                        int idx = r * w + c;
+                        clim[idx] = 14.0f;
+                        clim[plane + idx] = 450.0f;
+                        clim[2 * plane + idx] = 900.0f;
+                        clim[3 * plane + idx] = 45.0f;
+                        clim[4 * plane + idx] = -0.006f;
+                    }
+                }
+                return new HeightmapData(hm, bm, w, h, clim);
+            });
+            int beachSeen = 0;
+            for (int z = -1024; z <= 1024; z += 16) {
+                Holder<Biome> b = source.getNoiseBiome(
+                        QuartPos.fromBlock(132), QuartPos.fromBlock(64), QuartPos.fromBlock(z), sampler);
+                assertFalse(b.is(Biomes.STONY_SHORE),
+                        "Flat coastal terrain (slope=0) must not emit stony_shore at x=132, z=" + z);
+                if (b.is(Biomes.BEACH) || b.is(Biomes.SNOWY_BEACH)) {
+                    beachSeen++;
+                }
+            }
+            assertTrue(beachSeen > 0, "Flat coastline within COAST_RADIUS_BLOCKS should still emit beach");
+
+            // 6. Steep low-elevation coastline (slope > 0.22 right next to water) should still emit stony_shore.
+            LocalTerrainProvider.setTestHeightmapSupplier((i1, j1, i2, j2) -> {
+                int h = i2 - i1;
+                int w = j2 - j1;
+                short[][] hm = new short[h][w];
+                short[][] bm = new short[h][w];
+                float[] clim = new float[5 * h * w];
+                int plane = h * w;
+                for (int r = 0; r < h; r++) {
+                    for (int c = 0; c < w; c++) {
+                        int x = j1 + c;
+                        hm[r][c] = (x < 128) ? (short) -10 : (x == 128 ? (short) 10 : (short) 60);
+                        bm[r][c] = (x < 128) ? (short) 44 : (short) 1;
+                        int idx = r * w + c;
+                        clim[idx] = 14.0f;
+                        clim[plane + idx] = 450.0f;
+                        clim[2 * plane + idx] = 900.0f;
+                        clim[3 * plane + idx] = 45.0f;
+                        clim[4 * plane + idx] = -0.006f;
+                    }
+                }
+                return new HeightmapData(hm, bm, w, h, clim);
+            });
+            int stonyShoreSeen = 0;
+            for (int z = -1024; z <= 1024; z += 16) {
+                Holder<Biome> b = source.getNoiseBiome(
+                        QuartPos.fromBlock(128), QuartPos.fromBlock(64), QuartPos.fromBlock(z), sampler);
+                if (b.is(Biomes.STONY_SHORE)) {
+                    stonyShoreSeen++;
+                }
+            }
+            assertTrue(stonyShoreSeen > 0, "Steep coastal cliff next to water should still emit stony_shore");
+        } finally {
+            if (loaded != null) {
+                loaded.resourceManager.close();
+            }
+            WorldScaleManager.setScaleForTesting(previousScale);
+            LocalTerrainProvider.clearTestCoarseSupplier();
+            LocalTerrainProvider.clearTestHeightmapSupplier();
+        }
+    }
+
+    private static HeightmapData uniformTile(int h, int w, short elev, float tempC, float precip) {
+        short[][] hm = new short[h][w];
+        short[][] bm = new short[h][w];
+        float[] clim = new float[5 * h * w];
+        int plane = h * w;
+        short bid = elev < 0 ? (short) 44 : (short) 1;
+        for (int r = 0; r < h; r++) {
+            for (int c = 0; c < w; c++) {
+                hm[r][c] = elev;
+                bm[r][c] = bid;
+                int idx = r * w + c;
+                clim[idx] = tempC;
+                clim[plane + idx] = 450.0f;
+                clim[2 * plane + idx] = precip;
+                clim[3 * plane + idx] = 45.0f;
+                clim[4 * plane + idx] = -0.006f;
+            }
+        }
+        return new HeightmapData(hm, bm, w, h, clim);
+    }
+
+    private static String vanillaSampleMissing(Set<ResourceLocation> found) {
+        return List.of("beach", "snowy_beach", "stony_shore", "river", "frozen_river",
+                "mushroom_fields", "swamp", "mangrove_swamp", "sunflower_plains", "savanna_plateau",
+                "windswept_savanna", "windswept_hills", "windswept_gravelly_hills", "wooded_badlands",
+                "eroded_badlands", "badlands", "cherry_grove", "meadow", "grove", "ice_spikes")
+                .stream()
+                .filter(name -> !found.contains(ResourceLocation.withDefaultNamespace(name)))
+                .toList().toString();
+    }
+
+    @Test
     void scale6DensityClampAppliesToComputeAndFillArray() {
         LocalTerrainProvider.setTestHeightmapSupplier((i1, j1, i2, j2) -> {
             int height = i2 - i1;
@@ -1012,7 +1245,8 @@ public class DatapackCompatEvalTest {
             Holder<Biome> colBiome = chunk.getNoiseBiome(sc[0] >> 2, topY >> 2, sc[1] >> 2);
             String biomeId = colBiome.unwrapKey().map(k -> k.location().toString()).orElse("?");
             Boolean ok = topY < generator.getSeaLevel()
-                    ? Boolean.valueOf(surfaceExpectationSubmergedOk(topBlock))
+                    ? Boolean.valueOf(!biomeId.endsWith("mushroom_fields")
+                            && surfaceExpectationSubmergedOk(topBlock))
                     : surfaceExpectationOk(biomeId, topBlock);
             if (ok == null)
                 continue;
@@ -1429,6 +1663,11 @@ public class DatapackCompatEvalTest {
                     e += 2600.0f;
                 } else if (x < -900) {
                     e -= 600.0f;
+                }
+                // Carve two narrow land-flanked river channels (strictly inside 256-block tiles
+                // and away from scaleProbes) aligned to both step-64 and bx=cx*16+8 sample grids.
+                if (e > 0.0f && ((x >= 58 && x <= 76) || (x >= -454 && x <= -436))) {
+                    e = -20.0f;
                 }
                 elevPadded[(r + 1) * (W + 2) + (c + 1)] = e;
                 if (r >= 0 && r < H && c >= 0 && c < W) {
@@ -2160,8 +2399,8 @@ public class DatapackCompatEvalTest {
             LocalTerrainProvider.setTestHeightmapSupplier((i1, j1, i2,
                     j2) -> syntheticTerrainTile(i1 + 1777, j1 - 1333, i2 + 1777, j2 - 1333));
             Set<ResourceLocation> seed2Biomes = new HashSet<>();
-            for (int gx = -2048; gx < 2048; gx += 64) {
-                for (int gz = -2048; gz < 2048; gz += 64) {
+            for (int gx = -2048; gx < 2048; gx += 16) {
+                for (int gz = -2048; gz < 2048; gz += 16) {
                     for (int y : new int[] { -32, 64, 140, 260 }) {
                         Holder<Biome> b = biomeSource.getNoiseBiome(
                                 QuartPos.fromBlock(gx), QuartPos.fromBlock(y),
@@ -2174,7 +2413,8 @@ public class DatapackCompatEvalTest {
             long seed2Vanilla = seed2Biomes.stream().filter(id -> "minecraft".equals(id.getNamespace()))
                     .count();
             assertTrue(seed2Vanilla >= 50,
-                    "Expected >=50 vanilla biomes on disjoint seed, got " + seed2Vanilla);
+                    "Expected >=50 vanilla biomes on disjoint seed, got " + seed2Vanilla
+                            + " (sample missing: " + vanillaSampleMissing(seed2Biomes) + ")");
             assertTrue(seed2Biomes
                     .contains(ResourceLocation.fromNamespaceAndPath("testpack", "alpine_tundra")));
             assertTrue(seed2Biomes

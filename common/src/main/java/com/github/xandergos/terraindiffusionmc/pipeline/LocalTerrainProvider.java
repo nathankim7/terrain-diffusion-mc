@@ -44,23 +44,53 @@ public final class LocalTerrainProvider {
         return fnl;
     }
 
+    public static final int BIOME_ELEV_PAD = 16;
+
     public static final class HeightmapData {
         public final short[][] heightmap;
         public final short[][] biomeIds;
         public final int width;
         public final int height;
         public final float[] climate;
+        public final short[] elevPadded;
+        public final int elevPad;
 
         public HeightmapData(short[][] heightmap, short[][] biomeIds, int width, int height) {
-            this(heightmap, biomeIds, width, height, null);
+            this(heightmap, biomeIds, width, height, null, null, 0);
         }
 
         public HeightmapData(short[][] heightmap, short[][] biomeIds, int width, int height, float[] climate) {
+            this(heightmap, biomeIds, width, height, climate, null, 0);
+        }
+
+        public HeightmapData(short[][] heightmap, short[][] biomeIds, int width, int height,
+                float[] climate, short[] elevPadded, int elevPad) {
             this.heightmap = heightmap;
             this.biomeIds = biomeIds;
             this.width = width;
             this.height = height;
             this.climate = climate;
+            this.elevPadded = elevPadded;
+            this.elevPad = elevPad;
+        }
+
+        /**
+         * Reads floored elevation (in meters) at {@code (localX + dx, localZ + dz)},
+         * using the padded elevation border when available and clamping cleanly otherwise.
+         */
+        public short elevAtOffset(int localX, int localZ, int dx, int dz) {
+            int x = localX + dx;
+            int z = localZ + dz;
+            if (elevPadded != null && elevPad > 0) {
+                int pW = width + 2 * elevPad;
+                int pH = height + 2 * elevPad;
+                int px = Math.max(0, Math.min(pW - 1, x + elevPad));
+                int pz = Math.max(0, Math.min(pH - 1, z + elevPad));
+                return elevPadded[pz * pW + px];
+            }
+            int cx = Math.max(0, Math.min(width - 1, x));
+            int cz = Math.max(0, Math.min(height - 1, z));
+            return heightmap[cz][cx];
         }
     }
 
@@ -290,10 +320,20 @@ public final class LocalTerrainProvider {
         public final float[] mcSlope;
         public final float[] mcTempC;
         public final float[] mcPrecip;
+        public final boolean[] mcNearOcean;
+        public final boolean[] mcRiverEnclosed;
 
         public PreparedDetailData(float[] rawElev, float[] rawClimate, boolean hasMcInputs,
                                   short[] mcElevMeters, short[] mcBaseBiomeIds, float[] mcSlope,
                                   float[] mcTempC, float[] mcPrecip) {
+            this(rawElev, rawClimate, hasMcInputs, mcElevMeters, mcBaseBiomeIds, mcSlope, mcTempC, mcPrecip,
+                    null, null);
+        }
+
+        public PreparedDetailData(float[] rawElev, float[] rawClimate, boolean hasMcInputs,
+                                  short[] mcElevMeters, short[] mcBaseBiomeIds, float[] mcSlope,
+                                  float[] mcTempC, float[] mcPrecip,
+                                  boolean[] mcNearOcean, boolean[] mcRiverEnclosed) {
             this.rawElev = rawElev;
             this.rawClimate = rawClimate;
             this.hasMcInputs = hasMcInputs;
@@ -302,25 +342,35 @@ public final class LocalTerrainProvider {
             this.mcSlope = mcSlope;
             this.mcTempC = mcTempC;
             this.mcPrecip = mcPrecip;
+            this.mcNearOcean = mcNearOcean;
+            this.mcRiverEnclosed = mcRiverEnclosed;
         }
     }
 
     /**
      * Fetches raw native terrain/climate data for {@code [nativeI0, nativeI0+nativeH) x [nativeJ0, nativeJ0+nativeW)}
      * and, when {@code withClimate} is true, also prepares the exact worldgen block-space inputs
-     * (upsampling, elevation noise, {@link BiomeClassifier} base biome IDs, and block-space slope)
-     * at the corresponding world block coordinates for the given {@code scale}.
+     * (upsampling, elevation noise, {@link BiomeClassifier} base biome IDs, block-space slope,
+     * shoreline proximity, and river-enclosure flags) at the corresponding world block coordinates
+     * for the given {@code scale}.
      */
     public static PreparedDetailData getPreparedDetailData(
             int nativeI0, int nativeJ0, int nativeH, int nativeW, boolean withClimate, int scale) throws Exception {
         int clampedScale = Math.max(1, scale);
-        int pad = withClimate ? (clampedScale <= 1 ? 1 : 3) : 0;
+        int pad = withClimate
+                ? (clampedScale <= 1 ? BIOME_ELEV_PAD : -Math.floorDiv(-BIOME_ELEV_PAD, clampedScale) + 3)
+                : 0;
         return submitToInferenceThread(() -> {
-            WorldPipeline pipeline = getInstance().pipeline;
+            LocalTerrainProvider provider = getInstance();
+            WorldPipeline pipeline = provider.pipeline;
             float[][] out = pipeline.get(
                     nativeI0 - pad, nativeJ0 - pad,
                     nativeI0 + nativeH + pad, nativeJ0 + nativeW + pad,
                     withClimate);
+            if (withClimate) {
+                provider.warmCoarseCacheForNativeRange(
+                        nativeI0, nativeJ0, nativeI0 + nativeH, nativeJ0 + nativeW);
+            }
             return prepareDetailDataFromNative(
                     nativeI0, nativeJ0, nativeH, nativeW, clampedScale, pad, out[0], out[1], withClimate);
         });
@@ -360,7 +410,7 @@ public final class LocalTerrainProvider {
         }
 
         if (!withMcInputs || rawClimate == null) {
-            return new PreparedDetailData(rawElev, rawClimate, false, null, null, null, null, null);
+            return new PreparedDetailData(rawElev, rawClimate, false, null, null, null, null, null, null, null);
         }
 
         short[] mcElevMeters = new short[nPlane];
@@ -368,13 +418,17 @@ public final class LocalTerrainProvider {
         float[] mcSlope = new float[nPlane];
         float[] mcTempC = new float[nPlane];
         float[] mcPrecip = new float[nPlane];
+        boolean[] mcNearOcean = new boolean[nPlane];
+        boolean[] mcRiverEnclosed = new boolean[nPlane];
 
         if (scale <= 1) {
             if (pad < 1) {
                 throw new IllegalArgumentException("scale<=1 preparation requires pad>=1");
             }
             float[] elevPadded1 = cropFlatFromFlat(paddedElev, pW, pad - 1, pad - 1, nativeH + 2, nativeW + 2);
-            HeightmapData data = prepare1x(nativeI0, nativeJ0, nativeH, nativeW, rawElev, elevPadded1, rawClimate);
+            HeightmapData data = prepare1x(
+                    nativeI0, nativeJ0, nativeH, nativeW, rawElev, elevPadded1, rawClimate,
+                    toFloorShorts(paddedElev), pad);
             short[][] hmPadded = new short[nativeH + 2][nativeW + 2];
             for (int r = 0; r < nativeH + 2; r++) {
                 for (int c = 0; c < nativeW + 2; c++) {
@@ -385,12 +439,15 @@ public final class LocalTerrainProvider {
             for (int r = 0; r < nativeH; r++) {
                 for (int c = 0; c < nativeW; c++) {
                     int idx = r * nativeW + c;
-                    mcElevMeters[idx] = data.heightmap[r][c];
+                    short elev = data.heightmap[r][c];
+                    mcElevMeters[idx] = elev;
                     mcBaseBiomeIds[idx] = data.biomeIds[r][c];
                     mcSlope[idx] = TerrainDiffusionBiomeSource.computeLocalSlope(
                             hmPadded, nativeW + 2, nativeH + 2, c + 1, r + 1, NATIVE_RESOLUTION);
                     mcTempC[idx] = rawClimate[idx];
                     mcPrecip[idx] = Math.max(0f, rawClimate[2 * nPlane + idx]);
+                    mcNearOcean[idx] = TerrainDiffusionBiomeSource.isNearOcean(data, c, r, elev);
+                    mcRiverEnclosed[idx] = TerrainDiffusionBiomeSource.isRiverEnclosed(data, c, r, elev);
                 }
             }
         } else {
@@ -402,6 +459,8 @@ public final class LocalTerrainProvider {
             int climChToCopy = Math.min(4, rawClimCh);
             int nBaseI = nativeI0 - pad;
             int nBaseJ = nativeJ0 - pad;
+            int availNativePad = Math.max(2, pad - 1);
+            int blockBiomePad = Math.min(BIOME_ELEV_PAD, Math.max(0, (availNativePad - 2) * scale));
 
             for (int r0 = 0; r0 < nativeH; r0 += stripNativeH) {
                 int r1 = Math.min(nativeH, r0 + stripNativeH);
@@ -414,8 +473,8 @@ public final class LocalTerrainProvider {
                 int j1n = Math.floorDiv(bj1, scale);
                 int i2n = -Math.floorDiv(-bi2, scale);
                 int j2n = -Math.floorDiv(-bj2, scale);
-                int i1p = i1n - 2, j1p = j1n - 2;
-                int i2p = i2n + 2, j2p = j2n + 2;
+                int i1p = i1n - availNativePad, j1p = j1n - availNativePad;
+                int i2p = i2n + availNativePad, j2p = j2n + availNativePad;
                 int sNH = i2p - i1p, sNW = j2p - j1p;
                 int srcR0 = i1p - nBaseI;
                 int srcC0 = j1p - nBaseJ;
@@ -431,7 +490,8 @@ public final class LocalTerrainProvider {
                 }
 
                 HeightmapData strip = prepareUpsampled(
-                        bi1, bj1, bi2, bj2, scale, i1n, j1n, sNH, sNW, subElev, subClim);
+                        bi1, bj1, bi2, bj2, scale, i1n, j1n, sNH, sNW, availNativePad, blockBiomePad,
+                        subElev, subClim);
                 int stripPlane = strip.width * strip.height;
                 for (int r = r0; r < r1; r++) {
                     int localZ = 1 + (r - r0) * scale;
@@ -439,19 +499,22 @@ public final class LocalTerrainProvider {
                         int localX = 1 + c * scale;
                         int idx = r * nativeW + c;
                         int sIdx = localZ * strip.width + localX;
-                        mcElevMeters[idx] = strip.heightmap[localZ][localX];
+                        short elev = strip.heightmap[localZ][localX];
+                        mcElevMeters[idx] = elev;
                         mcBaseBiomeIds[idx] = strip.biomeIds[localZ][localX];
                         mcSlope[idx] = TerrainDiffusionBiomeSource.computeLocalSlope(
                                 strip.heightmap, strip.width, strip.height, localX, localZ, pixelSizeM);
                         mcTempC[idx] = strip.climate[sIdx];
                         mcPrecip[idx] = Math.max(0f, strip.climate[2 * stripPlane + sIdx]);
+                        mcNearOcean[idx] = TerrainDiffusionBiomeSource.isNearOcean(strip, localX, localZ, elev);
+                        mcRiverEnclosed[idx] = TerrainDiffusionBiomeSource.isRiverEnclosed(strip, localX, localZ, elev);
                     }
                 }
             }
         }
 
         return new PreparedDetailData(rawElev, rawClimate, true,
-                mcElevMeters, mcBaseBiomeIds, mcSlope, mcTempC, mcPrecip);
+                mcElevMeters, mcBaseBiomeIds, mcSlope, mcTempC, mcPrecip, mcNearOcean, mcRiverEnclosed);
     }
 
     /**
@@ -524,11 +587,61 @@ public final class LocalTerrainProvider {
     }
 
     /**
+     * Lock-free lookup of an already-cached coarse sample without triggering
+     * inference or submitting tasks to {@code INFERENCE_EXECUTOR}.
+     */
+    public static CoarseSample getCachedCoarseSample(int blockX, int blockZ) {
+        int[] coarseCoords = blockToCoarseCoords(blockX, blockZ);
+        int ci = coarseCoords[0];
+        int cj = coarseCoords[1];
+        long key = coarseCacheKey(ci, cj);
+        CoarseSample cached = COARSE_CACHE.get(key);
+        if (cached != null) {
+            return cached;
+        }
+        TestCoarseSupplier testCoarse = TEST_COARSE_SUPPLIER;
+        if (testCoarse != null) {
+            CoarseSample sample = testCoarse.sampleCoarse(ci, cj, false);
+            if (sample != null) {
+                putCoarseCache(key, sample);
+            }
+            return sample;
+        }
+        return null;
+    }
+
+    /**
+     * Returns the physical block width of one coarse pixel at the current world scale.
+     */
+    public static int blocksPerCoarsePixel() {
+        return 32 * WorldPipelineModelConfig.latentCompression() * WorldScaleManager.getCurrentScale();
+    }
+
+    /**
+     * Populates {@code COARSE_CACHE} for the tile's surrounding coarse ring on the
+     * inference thread (already resident in {@code MemoryTileStore} after
+     * {@code pipeline.get(..., true)}).
+     */
+    private void warmCoarseCacheForNativeRange(int i1, int j1, int i2, int j2) {
+        if (pipeline == null) {
+            return;
+        }
+        int s = 32 * WorldPipelineModelConfig.latentCompression();
+        int ci0 = Math.floorDiv(i1, s) - 1;
+        int cj0 = Math.floorDiv(j1, s) - 1;
+        int ci1 = -Math.floorDiv(-i2, s) + 1;
+        int cj1 = -Math.floorDiv(-j2, s) + 1;
+        if (pipeline.isCoarseRangeCached(ci0, cj0, ci1, cj1)) {
+            FloatTensor slice = pipeline.getCoarseSlice(ci0, cj0, ci1, cj1);
+            populateCoarseCache(slice, ci0, cj0, ci1, cj1);
+        }
+    }
+
+    /**
      * Converts block coordinates to coarse pixel indices {@code [ci, cj]}.
      */
     public static int[] blockToCoarseCoords(int blockX, int blockZ) {
-        int scale = WorldScaleManager.getCurrentScale();
-        int blocksPerCoarse = 32 * WorldPipelineModelConfig.latentCompression() * scale;
+        int blocksPerCoarse = blocksPerCoarsePixel();
         return new int[] {
                 Math.floorDiv(blockZ, blocksPerCoarse),
                 Math.floorDiv(blockX, blocksPerCoarse)
@@ -718,16 +831,25 @@ public final class LocalTerrainProvider {
 
     private HeightmapData handle1x(int i1, int j1, int i2, int j2) {
         int H = i2 - i1, W = j2 - j1;
+        int pad = BIOME_ELEV_PAD;
 
-        float[] elevPadded = pipeline.get(i1 - 1, j1 - 1, i2 + 1, j2 + 1, false)[0];
+        float[] elevBiomePaddedFlat = pipeline.get(i1 - pad, j1 - pad, i2 + pad, j2 + pad, false)[0];
+        float[] elevPadded = cropFlatFromFlat(elevBiomePaddedFlat, W + 2 * pad, pad - 1, pad - 1, H + 2, W + 2);
         float[][] out = pipeline.get(i1, j1, i2, j2, true);
-        return prepare1x(i1, j1, H, W, out[0], elevPadded, out[1]);
+        warmCoarseCacheForNativeRange(i1, j1, i2, j2);
+        return prepare1x(i1, j1, H, W, out[0], elevPadded, out[1], toFloorShorts(elevBiomePaddedFlat), pad);
     }
 
     static HeightmapData prepare1x(int i1, int j1, int H, int W,
                                    float[] elevFlat, float[] elevPadded, float[] climate) {
+        return prepare1x(i1, j1, H, W, elevFlat, elevPadded, climate, null, 0);
+    }
+
+    static HeightmapData prepare1x(int i1, int j1, int H, int W,
+                                   float[] elevFlat, float[] elevPadded, float[] climate,
+                                   short[] elevBiomePadded, int elevBiomePad) {
         short[] biomeFlat = BiomeClassifier.classify(elevFlat, climate, i1, j1, elevPadded, H, W, NATIVE_RESOLUTION);
-        return buildHeightmapData(elevFlat, biomeFlat, climate, H, W);
+        return buildHeightmapData(elevFlat, biomeFlat, climate, elevBiomePadded, elevBiomePad, H, W);
     }
 
     // =========================================================================
@@ -735,23 +857,33 @@ public final class LocalTerrainProvider {
     // =========================================================================
 
     private HeightmapData handleUpsampled(int i1, int j1, int i2, int j2, int scale) {
+        int pad = BIOME_ELEV_PAD;
         // Convert block coords to native pixel coords
         int i1n = Math.floorDiv(i1, scale);
         int j1n = Math.floorDiv(j1, scale);
         int i2n = -Math.floorDiv(-i2, scale);
         int j2n = -Math.floorDiv(-j2, scale);
 
-        // 2-pixel native padding (1 for bilinear + 1 for slope)
-        int i1p = i1n - 2, j1p = j1n - 2;
-        int i2p = i2n + 2, j2p = j2n + 2;
+        // Enough native padding for BIOME_ELEV_PAD upsampled block neighbors + bilinear margin
+        int nativePad = Math.max(2, -Math.floorDiv(-pad, scale) + 2);
+        int i1p = i1n - nativePad, j1p = j1n - nativePad;
+        int i2p = i2n + nativePad, j2p = j2n + nativePad;
         int nH = i2p - i1p, nW = j2p - j1p;
 
         float[][] out = pipeline.get(i1p, j1p, i2p, j2p, true);
-        return prepareUpsampled(i1, j1, i2, j2, scale, i1n, j1n, nH, nW, out[0], out[1]);
+        warmCoarseCacheForNativeRange(i1n, j1n, i2n, j2n);
+        return prepareUpsampled(i1, j1, i2, j2, scale, i1n, j1n, nH, nW, nativePad, pad, out[0], out[1]);
     }
 
     static HeightmapData prepareUpsampled(int i1, int j1, int i2, int j2, int scale,
                                           int i1n, int j1n, int nH, int nW,
+                                          float[] elevNativeFlat, float[] climateNativeFlat) {
+        return prepareUpsampled(i1, j1, i2, j2, scale, i1n, j1n, nH, nW, 2, 0, elevNativeFlat, climateNativeFlat);
+    }
+
+    static HeightmapData prepareUpsampled(int i1, int j1, int i2, int j2, int scale,
+                                          int i1n, int j1n, int nH, int nW,
+                                          int nativePad, int blockBiomePad,
                                           float[] elevNativeFlat, float[] climateNativeFlat) {
         int H = i2 - i1, W = j2 - j1;
         float pixelSizeM = NATIVE_RESOLUTION / scale;
@@ -761,7 +893,7 @@ public final class LocalTerrainProvider {
         float[][] elevUp = LaplacianUtils.bilinearResize(elevNative2D, nH * scale, nW * scale);
 
         // Crop offsets in the upsampled array
-        int padUp = 2 * scale;
+        int padUp = nativePad * scale;
         int offsetI = i1 - i1n * scale;
         int offsetJ = j1 - j1n * scale;
         int cropI1 = padUp + offsetI;
@@ -769,6 +901,10 @@ public final class LocalTerrainProvider {
 
         float[] elevSmooth = cropFlat(elevUp, cropI1, cropJ1, H, W, nH * scale, nW * scale);
         float[] elevPadded = cropFlat(elevUp, cropI1 - 1, cropJ1 - 1, H + 2, W + 2, nH * scale, nW * scale);
+        short[] elevBiomePadded = blockBiomePad > 0
+                ? toFloorShorts(cropFlat(elevUp, cropI1 - blockBiomePad, cropJ1 - blockBiomePad,
+                        H + 2 * blockBiomePad, W + 2 * blockBiomePad, nH * scale, nW * scale))
+                : null;
 
         // Upsample climate (4, nH, nW) → (4, H, W)
         float[] climate = upsampleClimate(climateNativeFlat, nH, nW, cropI1, cropJ1, H, W, scale, nH * scale,
@@ -777,7 +913,7 @@ public final class LocalTerrainProvider {
         float[] elevOut = addElevationNoise(elevSmooth, elevPadded, i1, j1, H, W, pixelSizeM);
 
         short[] biomeFlat = BiomeClassifier.classify(elevSmooth, climate, i1, j1, elevPadded, H, W, pixelSizeM);
-        return buildHeightmapData(elevOut, biomeFlat, climate, H, W);
+        return buildHeightmapData(elevOut, biomeFlat, climate, elevBiomePadded, blockBiomePad, H, W);
     }
 
     // =========================================================================
@@ -875,8 +1011,16 @@ public final class LocalTerrainProvider {
         return a;
     }
 
-    private static HeightmapData buildHeightmapData(float[] elevFlat, short[] biomeFlat, float[] climate, int H,
-            int W) {
+    private static short[] toFloorShorts(float[] elevFlat) {
+        short[] out = new short[elevFlat.length];
+        for (int i = 0; i < elevFlat.length; i++) {
+            out[i] = (short) Math.max(-32768, Math.min(32767, (int) Math.floor(elevFlat[i])));
+        }
+        return out;
+    }
+
+    private static HeightmapData buildHeightmapData(float[] elevFlat, short[] biomeFlat, float[] climate,
+            short[] elevPadded, int elevPad, int H, int W) {
         short[][] heightmap = new short[H][W];
         short[][] biomeIds = new short[H][W];
         for (int r = 0; r < H; r++)
@@ -885,6 +1029,6 @@ public final class LocalTerrainProvider {
                 heightmap[r][c] = (short) Math.max(-32768, Math.min(32767, (int) Math.floor(e)));
                 biomeIds[r][c] = biomeFlat[r * W + c];
             }
-        return new HeightmapData(heightmap, biomeIds, W, H, climate);
+        return new HeightmapData(heightmap, biomeIds, W, H, climate, elevPadded, elevPad);
     }
 }

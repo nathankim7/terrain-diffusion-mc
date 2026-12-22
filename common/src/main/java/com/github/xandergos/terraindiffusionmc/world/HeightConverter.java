@@ -19,9 +19,11 @@ public class HeightConverter {
         float resolution = getResolutionForScale(configuredScale);
 
         if (meters >= 0) {
-            baseY = (int) (meters / resolution);
+            baseY = Math.round(meters / resolution);
         } else {
-            baseY = (int) (-Math.sqrt(Math.abs(meters) + 10) + Math.sqrt(10.0)) - 1;
+            // Drop cleanly away from sea level without the +10 flattening offset while keeping
+            // -10,000 m well above bedrock (-10000 -> baseY=-101 -> Y=-38).
+            baseY = (int) (-Math.sqrt(Math.abs(meters))) - 1;
         }
 
         return baseY + SEA_LEVEL;

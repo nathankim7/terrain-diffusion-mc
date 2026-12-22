@@ -180,7 +180,18 @@ public final class CoarseElevationHistogram {
         if (binMax <= binMin) {
             binMax = binMin + 1.0;
         }
-        double binWidth = (binMax - binMin) / opts.bins;
+        double binWidth;
+        if (opts.minOverride == null && opts.maxOverride == null && binMin < 0.0 && binMax > 0.0 && opts.bins >= 2) {
+            // Align automatic bin edges to 0 so no bar merges ocean (<0) and land (>=0) pixels.
+            double approxWidth = (binMax - binMin) / opts.bins;
+            int negBins = Math.max(1, Math.min(opts.bins - 1, (int) Math.round(-binMin / approxWidth)));
+            int posBins = opts.bins - negBins;
+            binWidth = Math.max(-binMin / negBins, binMax / posBins);
+            binMin = -negBins * binWidth;
+            binMax = posBins * binWidth;
+        } else {
+            binWidth = (binMax - binMin) / opts.bins;
+        }
         int[] counts = new int[opts.bins];
         for (double v : values) {
             if (v < binMin || v > binMax) {
@@ -205,7 +216,7 @@ public final class CoarseElevationHistogram {
             int c = counts[b];
             double frac = c / denom;
             double density = (binWidth > 0.0 && n > 0) ? (c / (n * binWidth)) : 0.0;
-            bins.add(new Bin(round3(left), round3(right), round3(center), c, round6(frac), round8(density)));
+            bins.add(new Bin(left, right, center, c, round6(frac), round8(density)));
         }
 
         String filter = opts.landOnly ? "land" : (opts.oceanOnly ? "ocean" : "all");
