@@ -5,10 +5,11 @@ import com.github.xandergos.terraindiffusionmc.platform.PlatformPaths;
 import com.github.xandergos.terraindiffusionmc.world.TerrainDiffusionBiomeSource;
 import com.github.xandergos.terraindiffusionmc.world.WorldScaleManager;
 
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Runs the Terrain Diffusion web explorer directly from the terminal without a
@@ -56,20 +57,19 @@ public final class StandaloneExplorerMain {
             }
         }
 
-        if (configDir == null) {
-            configDir = Files.createTempDirectory("td-explorer-config");
+        Map<String, String> configOverrides = new LinkedHashMap<>();
+        configOverrides.put("inference.device", device);
+        configOverrides.put("inference.offload_models", Boolean.toString(offloadModels));
+        configOverrides.put("explorer.port", Integer.toString(port));
+        if (noValidate) {
+            configOverrides.put("validate_model", "false");
         }
+        Path effectiveConfigDir = CoarseHistogramCli.prepareConfigDir(configDir, "td-explorer-config", configOverrides);
         System.setProperty("java.awt.headless", "true");
-        // Configure paths and system overrides BEFORE referencing model/config classes.
-        PlatformPaths.configure(configDir, gameDir);
-        System.setProperty("terraindiffusion.inferenceDevice", device);
-        System.setProperty("terraindiffusion.offloadModels", Boolean.toString(offloadModels));
-        System.setProperty("terraindiffusion.explorerPort", Integer.toString(port));
+        // Configure paths BEFORE referencing model/config classes.
+        PlatformPaths.configure(effectiveConfigDir, gameDir);
         if (localOnly) {
             System.setProperty("terraindiffusion.localModelsOnly", "true");
-        }
-        if (noValidate) {
-            System.setProperty("terraindiffusion.validateModel", "false");
         }
 
         WorldScaleManager.setScaleForTesting(scale);
