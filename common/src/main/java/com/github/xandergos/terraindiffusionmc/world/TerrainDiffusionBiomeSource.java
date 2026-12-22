@@ -498,21 +498,6 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
                 elevMeters, baseBiomeId, slope, tempC, precip, hasClimate);
     }
 
-    /**
-     * Computes local slope magnitude using the same central-difference formula as
-     * {@link #computeLocalSlope(HeightmapData, int, int)}.
-     */
-    public static float computeSlopeFromElevation(float[] elev, int height, int width, int localX, int localZ,
-                                                  float pixelSizeM) {
-        int x0 = Math.max(0, localX - 1);
-        int x1 = Math.min(width - 1, localX + 1);
-        int z0 = Math.max(0, localZ - 1);
-        int z1 = Math.min(height - 1, localZ + 1);
-        float dx = (elev[localZ * width + x1] - elev[localZ * width + x0]) / (float) Math.max(1, x1 - x0);
-        float dz = (elev[z1 * width + localX] - elev[z0 * width + localX]) / (float) Math.max(1, z1 - z0);
-        return (float) Math.sqrt(dx * dx + dz * dz) / Math.max(1.0f, pixelSizeM);
-    }
-
     private static Holder<Biome> classifyAtBlock(
             ResolvedState state, int blockX, int blockY, int blockZ,
             short elevMeters, short baseBiomeId, float slope,
@@ -610,13 +595,21 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
     }
 
     private static float computeLocalSlope(HeightmapData data, int lx, int lz) {
-        int x0 = Math.max(0, lx - 1);
-        int x1 = Math.min(data.width - 1, lx + 1);
-        int z0 = Math.max(0, lz - 1);
-        int z1 = Math.min(data.height - 1, lz + 1);
-        float dx = (data.heightmap[lz][x1] - data.heightmap[lz][x0]) / (float) Math.max(1, x1 - x0);
-        float dz = (data.heightmap[z1][lx] - data.heightmap[z0][lx]) / (float) Math.max(1, z1 - z0);
         float pixelSizeM = WorldPipelineModelConfig.nativeResolution() / WorldScaleManager.getCurrentScale();
+        return computeLocalSlope(data.heightmap, data.width, data.height, lx, lz, pixelSizeM);
+    }
+
+    /**
+     * Computes local slope magnitude on a block-space heightmap using the exact same
+     * central-difference formula as worldgen.
+     */
+    public static float computeLocalSlope(short[][] heightmap, int width, int height, int lx, int lz, float pixelSizeM) {
+        int x0 = Math.max(0, lx - 1);
+        int x1 = Math.min(width - 1, lx + 1);
+        int z0 = Math.max(0, lz - 1);
+        int z1 = Math.min(height - 1, lz + 1);
+        float dx = (heightmap[lz][x1] - heightmap[lz][x0]) / (float) Math.max(1, x1 - x0);
+        float dz = (heightmap[z1][lx] - heightmap[z0][lx]) / (float) Math.max(1, z1 - z0);
         return (float) Math.sqrt(dx * dx + dz * dz) / Math.max(1.0f, pixelSizeM);
     }
 

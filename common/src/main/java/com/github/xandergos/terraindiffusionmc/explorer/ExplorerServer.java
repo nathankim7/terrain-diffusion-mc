@@ -1046,12 +1046,13 @@ public final class ExplorerServer {
         int i0 = centerI - half;
         int j0 = centerJ - half;
         boolean fetchClimate = needClimate || BIOME_SOURCE != null;
-        float[][] out = LocalTerrainProvider.getPipelineData(i0, j0, i0 + detailSize, j0 + detailSize, fetchClimate);
-        float[] elevFlat = out[0];
-        float[] climate = out[1];
+        LocalTerrainProvider.PreparedDetailData prepared = LocalTerrainProvider.getPreparedDetailData(
+                i0, j0, detailSize, detailSize, fetchClimate, scale);
+        float[] elevFlat = prepared.rawElev;
+        float[] climate = prepared.rawClimate;
 
         TerrainDiffusionBiomeSource bs = BIOME_SOURCE;
-        boolean hasMc = bs != null && climate != null && climate.length >= 4 * detailSize * detailSize;
+        boolean hasMc = bs != null && prepared.hasMcInputs;
         short[] surfaceY = null;
         short[] biomeIdx = null;
         String[] palette = null;
@@ -1077,16 +1078,16 @@ public final class ExplorerServer {
                 for (int c = 0; c < W; c++) {
                     int idx = r * W + c;
                     int blockX = (j0 + c) * scale;
-                    short elevMeters = clampShort(Math.floor(elevFlat[idx]));
-                    float slope = TerrainDiffusionBiomeSource.computeSlopeFromElevation(
-                            elevFlat, H, W, c, r, NATIVE_RESOLUTION);
-                    float tempC = climate[idx];
-                    float precip = Math.max(0f, climate[2 * plane + idx]);
+                    short elevMeters = prepared.mcElevMeters[idx];
+                    short baseBiomeId = prepared.mcBaseBiomeIds[idx];
+                    float slope = prepared.mcSlope[idx];
+                    float tempC = prepared.mcTempC[idx];
+                    float precip = prepared.mcPrecip[idx];
 
                     BiomeClimateSample sample = yOverride != null
-                            ? bs.sampleBiomeAndClimate(blockX, yOverride, blockZ, elevMeters, (short) 1, slope, tempC,
+                            ? bs.sampleBiomeAndClimate(blockX, yOverride, blockZ, elevMeters, baseBiomeId, slope, tempC,
                                     precip, true)
-                            : bs.sampleSurfaceBiomeAndClimate(blockX, blockZ, elevMeters, (short) 1, slope, tempC,
+                            : bs.sampleSurfaceBiomeAndClimate(blockX, blockZ, elevMeters, baseBiomeId, slope, tempC,
                                     precip, true);
 
                     String id = sample.biomeId().toString();

@@ -1,6 +1,7 @@
 package com.github.xandergos.terraindiffusionmc.pipeline;
 
 import com.github.xandergos.terraindiffusionmc.infinitetensor.FloatTensor;
+import com.github.xandergos.terraindiffusionmc.world.TerrainDiffusionBiomeSource;
 import com.github.xandergos.terraindiffusionmc.world.WorldScaleManager;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -276,6 +277,184 @@ public final class LocalTerrainProvider {
     }
 
     /**
+     * Combined raw native model output (for TD explorer layers) alongside the exact
+     * worldgen-prepared block-space inputs sampled at {@code ((nativeI0+r)*scale, (nativeJ0+c)*scale)}
+     * (for Minecraft climate and biome explorer layers).
+     */
+    public static final class PreparedDetailData {
+        public final float[] rawElev;
+        public final float[] rawClimate; // 5 * H * W or null
+        public final boolean hasMcInputs;
+        public final short[] mcElevMeters;
+        public final short[] mcBaseBiomeIds;
+        public final float[] mcSlope;
+        public final float[] mcTempC;
+        public final float[] mcPrecip;
+
+        public PreparedDetailData(float[] rawElev, float[] rawClimate, boolean hasMcInputs,
+                                  short[] mcElevMeters, short[] mcBaseBiomeIds, float[] mcSlope,
+                                  float[] mcTempC, float[] mcPrecip) {
+            this.rawElev = rawElev;
+            this.rawClimate = rawClimate;
+            this.hasMcInputs = hasMcInputs;
+            this.mcElevMeters = mcElevMeters;
+            this.mcBaseBiomeIds = mcBaseBiomeIds;
+            this.mcSlope = mcSlope;
+            this.mcTempC = mcTempC;
+            this.mcPrecip = mcPrecip;
+        }
+    }
+
+    /**
+     * Fetches raw native terrain/climate data for {@code [nativeI0, nativeI0+nativeH) x [nativeJ0, nativeJ0+nativeW)}
+     * and, when {@code withClimate} is true, also prepares the exact worldgen block-space inputs
+     * (upsampling, elevation noise, {@link BiomeClassifier} base biome IDs, and block-space slope)
+     * at the corresponding world block coordinates for the given {@code scale}.
+     */
+    public static PreparedDetailData getPreparedDetailData(
+            int nativeI0, int nativeJ0, int nativeH, int nativeW, boolean withClimate, int scale) throws Exception {
+        int clampedScale = Math.max(1, scale);
+        int pad = withClimate ? (clampedScale <= 1 ? 1 : 3) : 0;
+        return submitToInferenceThread(() -> {
+            WorldPipeline pipeline = getInstance().pipeline;
+            float[][] out = pipeline.get(
+                    nativeI0 - pad, nativeJ0 - pad,
+                    nativeI0 + nativeH + pad, nativeJ0 + nativeW + pad,
+                    withClimate);
+            return prepareDetailDataFromNative(
+                    nativeI0, nativeJ0, nativeH, nativeW, clampedScale, pad, out[0], out[1], withClimate);
+        });
+    }
+
+    /**
+     * Pure preparation step shared by {@link #getPreparedDetailData} and unit tests.
+     * Reuses the exact same {@link #prepare1x} / {@link #prepareUpsampled} helpers as worldgen.
+     */
+    public static PreparedDetailData prepareDetailDataFromNative(
+            int nativeI0, int nativeJ0, int nativeH, int nativeW, int scale, int pad,
+            float[] paddedElev, float[] paddedClimate, boolean withMcInputs) {
+        int pH = nativeH + 2 * pad;
+        int pW = nativeW + 2 * pad;
+        int nPlane = nativeH * nativeW;
+        int pPlane = pH * pW;
+
+        float[] rawElev = new float[nPlane];
+        for (int r = 0; r < nativeH; r++) {
+            System.arraycopy(paddedElev, (r + pad) * pW + pad, rawElev, r * nativeW, nativeW);
+        }
+
+        float[] rawClimate = null;
+        int rawClimCh = 0;
+        if (paddedClimate != null && pPlane > 0) {
+            rawClimCh = paddedClimate.length / pPlane;
+            if (rawClimCh >= 4) {
+                rawClimate = new float[rawClimCh * nPlane];
+                for (int ch = 0; ch < rawClimCh; ch++) {
+                    for (int r = 0; r < nativeH; r++) {
+                        System.arraycopy(
+                                paddedClimate, ch * pPlane + (r + pad) * pW + pad,
+                                rawClimate, ch * nPlane + r * nativeW, nativeW);
+                    }
+                }
+            }
+        }
+
+        if (!withMcInputs || rawClimate == null) {
+            return new PreparedDetailData(rawElev, rawClimate, false, null, null, null, null, null);
+        }
+
+        short[] mcElevMeters = new short[nPlane];
+        short[] mcBaseBiomeIds = new short[nPlane];
+        float[] mcSlope = new float[nPlane];
+        float[] mcTempC = new float[nPlane];
+        float[] mcPrecip = new float[nPlane];
+
+        if (scale <= 1) {
+            if (pad < 1) {
+                throw new IllegalArgumentException("scale<=1 preparation requires pad>=1");
+            }
+            float[] elevPadded1 = cropFlatFromFlat(paddedElev, pW, pad - 1, pad - 1, nativeH + 2, nativeW + 2);
+            HeightmapData data = prepare1x(nativeI0, nativeJ0, nativeH, nativeW, rawElev, elevPadded1, rawClimate);
+            short[][] hmPadded = new short[nativeH + 2][nativeW + 2];
+            for (int r = 0; r < nativeH + 2; r++) {
+                for (int c = 0; c < nativeW + 2; c++) {
+                    float e = elevPadded1[r * (nativeW + 2) + c];
+                    hmPadded[r][c] = (short) Math.max(-32768, Math.min(32767, (int) Math.floor(e)));
+                }
+            }
+            for (int r = 0; r < nativeH; r++) {
+                for (int c = 0; c < nativeW; c++) {
+                    int idx = r * nativeW + c;
+                    mcElevMeters[idx] = data.heightmap[r][c];
+                    mcBaseBiomeIds[idx] = data.biomeIds[r][c];
+                    mcSlope[idx] = TerrainDiffusionBiomeSource.computeLocalSlope(
+                            hmPadded, nativeW + 2, nativeH + 2, c + 1, r + 1, NATIVE_RESOLUTION);
+                    mcTempC[idx] = rawClimate[idx];
+                    mcPrecip[idx] = Math.max(0f, rawClimate[2 * nPlane + idx]);
+                }
+            }
+        } else {
+            if (pad < 3) {
+                throw new IllegalArgumentException("scale>1 preparation requires pad>=3");
+            }
+            float pixelSizeM = NATIVE_RESOLUTION / scale;
+            int stripNativeH = Math.max(4, Math.min(nativeH, 128 / scale));
+            int climChToCopy = Math.min(4, rawClimCh);
+            int nBaseI = nativeI0 - pad;
+            int nBaseJ = nativeJ0 - pad;
+
+            for (int r0 = 0; r0 < nativeH; r0 += stripNativeH) {
+                int r1 = Math.min(nativeH, r0 + stripNativeH);
+                int bi1 = (nativeI0 + r0) * scale - 1;
+                int bi2 = (nativeI0 + r1) * scale + 1;
+                int bj1 = nativeJ0 * scale - 1;
+                int bj2 = (nativeJ0 + nativeW) * scale + 1;
+
+                int i1n = Math.floorDiv(bi1, scale);
+                int j1n = Math.floorDiv(bj1, scale);
+                int i2n = -Math.floorDiv(-bi2, scale);
+                int j2n = -Math.floorDiv(-bj2, scale);
+                int i1p = i1n - 2, j1p = j1n - 2;
+                int i2p = i2n + 2, j2p = j2n + 2;
+                int sNH = i2p - i1p, sNW = j2p - j1p;
+                int srcR0 = i1p - nBaseI;
+                int srcC0 = j1p - nBaseJ;
+
+                float[] subElev = cropFlatFromFlat(paddedElev, pW, srcR0, srcC0, sNH, sNW);
+                float[] subClim = new float[climChToCopy * sNH * sNW];
+                for (int ch = 0; ch < climChToCopy; ch++) {
+                    for (int sr = 0; sr < sNH; sr++) {
+                        System.arraycopy(
+                                paddedClimate, ch * pPlane + (srcR0 + sr) * pW + srcC0,
+                                subClim, ch * sNH * sNW + sr * sNW, sNW);
+                    }
+                }
+
+                HeightmapData strip = prepareUpsampled(
+                        bi1, bj1, bi2, bj2, scale, i1n, j1n, sNH, sNW, subElev, subClim);
+                int stripPlane = strip.width * strip.height;
+                for (int r = r0; r < r1; r++) {
+                    int localZ = 1 + (r - r0) * scale;
+                    for (int c = 0; c < nativeW; c++) {
+                        int localX = 1 + c * scale;
+                        int idx = r * nativeW + c;
+                        int sIdx = localZ * strip.width + localX;
+                        mcElevMeters[idx] = strip.heightmap[localZ][localX];
+                        mcBaseBiomeIds[idx] = strip.biomeIds[localZ][localX];
+                        mcSlope[idx] = TerrainDiffusionBiomeSource.computeLocalSlope(
+                                strip.heightmap, strip.width, strip.height, localX, localZ, pixelSizeM);
+                        mcTempC[idx] = strip.climate[sIdx];
+                        mcPrecip[idx] = Math.max(0f, strip.climate[2 * stripPlane + sIdx]);
+                    }
+                }
+            }
+        }
+
+        return new PreparedDetailData(rawElev, rawClimate, true,
+                mcElevMeters, mcBaseBiomeIds, mcSlope, mcTempC, mcPrecip);
+    }
+
+    /**
      * Run elevation and climate inference on the inference thread.
      *
      * @return float[2]: [0] = elev (H*W), [1] = climate (5*H*W, or null)
@@ -542,9 +721,11 @@ public final class LocalTerrainProvider {
 
         float[] elevPadded = pipeline.get(i1 - 1, j1 - 1, i2 + 1, j2 + 1, false)[0];
         float[][] out = pipeline.get(i1, j1, i2, j2, true);
-        float[] elevFlat = out[0];
-        float[] climate = out[1];
+        return prepare1x(i1, j1, H, W, out[0], elevPadded, out[1]);
+    }
 
+    static HeightmapData prepare1x(int i1, int j1, int H, int W,
+                                   float[] elevFlat, float[] elevPadded, float[] climate) {
         short[] biomeFlat = BiomeClassifier.classify(elevFlat, climate, i1, j1, elevPadded, H, W, NATIVE_RESOLUTION);
         return buildHeightmapData(elevFlat, biomeFlat, climate, H, W);
     }
@@ -554,9 +735,6 @@ public final class LocalTerrainProvider {
     // =========================================================================
 
     private HeightmapData handleUpsampled(int i1, int j1, int i2, int j2, int scale) {
-        int H = i2 - i1, W = j2 - j1;
-        float pixelSizeM = NATIVE_RESOLUTION / scale;
-
         // Convert block coords to native pixel coords
         int i1n = Math.floorDiv(i1, scale);
         int j1n = Math.floorDiv(j1, scale);
@@ -569,8 +747,14 @@ public final class LocalTerrainProvider {
         int nH = i2p - i1p, nW = j2p - j1p;
 
         float[][] out = pipeline.get(i1p, j1p, i2p, j2p, true);
-        float[] elevNativeFlat = out[0];
-        float[] climateNativeFlat = out[1];
+        return prepareUpsampled(i1, j1, i2, j2, scale, i1n, j1n, nH, nW, out[0], out[1]);
+    }
+
+    static HeightmapData prepareUpsampled(int i1, int j1, int i2, int j2, int scale,
+                                          int i1n, int j1n, int nH, int nW,
+                                          float[] elevNativeFlat, float[] climateNativeFlat) {
+        int H = i2 - i1, W = j2 - j1;
+        float pixelSizeM = NATIVE_RESOLUTION / scale;
 
         // Bilinear upsample elevation: (nH, nW) → (nH*scale, nW*scale)
         float[][] elevNative2D = to2D(elevNativeFlat, nH, nW);
@@ -600,7 +784,7 @@ public final class LocalTerrainProvider {
     // Helpers
     // =========================================================================
 
-    private float[] addElevationNoise(float[] elevSmooth, float[] elevPadded,
+    private static float[] addElevationNoise(float[] elevSmooth, float[] elevPadded,
             int i1, int j1, int H, int W, float pixelSizeM) {
         float[] slopeGradient = sobelGradient(elevPadded, H + 2, W + 2, H, W);
         float[] elevOut = elevSmooth.clone();
@@ -664,6 +848,14 @@ public final class LocalTerrainProvider {
                     result[ch * H * W + r * W + c] = chUp[cropI1 + r][cropJ1 + c];
         }
         return result;
+    }
+
+    private static float[] cropFlatFromFlat(float[] src, int srcW, int r0, int c0, int H, int W) {
+        float[] out = new float[H * W];
+        for (int r = 0; r < H; r++) {
+            System.arraycopy(src, (r0 + r) * srcW + c0, out, r * W, W);
+        }
+        return out;
     }
 
     private static float[] cropFlat(float[][] src, int r0, int c0, int H, int W, int srcH, int srcW) {

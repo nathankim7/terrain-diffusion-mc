@@ -1,0 +1,166 @@
+package com.github.xandergos.terraindiffusionmc.pipeline;
+
+import com.github.xandergos.terraindiffusionmc.explorer.StandaloneBiomeBootstrap;
+import com.github.xandergos.terraindiffusionmc.pipeline.LocalTerrainProvider.HeightmapData;
+import com.github.xandergos.terraindiffusionmc.pipeline.LocalTerrainProvider.PreparedDetailData;
+import com.github.xandergos.terraindiffusionmc.world.TerrainDiffusionBiomeSource;
+import com.github.xandergos.terraindiffusionmc.world.TerrainDiffusionBiomeSource.BiomeClimateSample;
+import com.github.xandergos.terraindiffusionmc.world.WorldScaleManager;
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class PreparedDetailDataTest {
+
+    @Test
+    void scale1MatchesWorldgenInputsAndDetectsSwamp() {
+        int nativeI0 = 10, nativeJ0 = -20, H = 12, W = 12, pad = 1;
+        int pH = H + 2 * pad, pW = W + 2 * pad;
+        float[] paddedElev = new float[pH * pW];
+        float[] paddedClim = new float[5 * pH * pW];
+        int pPlane = pH * pW;
+        for (int r = 0; r < pH; r++) {
+            for (int c = 0; c < pW; c++) {
+                int idx = r * pW + c;
+                // Flat warm humid lowland -> BiomeClassifier yields SWAMP (6)
+                paddedElev[idx] = 80.5f + 0.25f * r;
+                paddedClim[idx] = 22.0f;               // temp C
+                paddedClim[pPlane + idx] = 400.0f;     // t_season (tStd=4)
+                paddedClim[2 * pPlane + idx] = 1600.0f; // precip
+                paddedClim[3 * pPlane + idx] = 20.0f;  // p_cv
+                paddedClim[4 * pPlane + idx] = -0.006f; // beta
+            }
+        }
+
+        PreparedDetailData prep = LocalTerrainProvider.prepareDetailDataFromNative(
+                nativeI0, nativeJ0, H, W, 1, pad, paddedElev, paddedClim, true);
+
+        assertTrue(prep.hasMcInputs);
+        // TD raw layer preserves exact unfloored native output & all 5 climate channels
+        assertEquals(paddedElev[pad * pW + pad], prep.rawElev[0], 1e-6f);
+        assertEquals(5 * H * W, prep.rawClimate.length);
+        assertEquals(-0.006f, prep.rawClimate[4 * H * W], 1e-6f);
+
+        // Matches worldgen prepare1x exactly
+        float[] elevPad1 = paddedElev;
+        HeightmapData wg = LocalTerrainProvider.prepare1x(nativeI0, nativeJ0, H, W, prep.rawElev, elevPad1, prep.rawClimate);
+        boolean sawSwamp = false;
+        for (int r = 0; r < H; r++) {
+            for (int c = 0; c < W; c++) {
+                int idx = r * W + c;
+                assertEquals(wg.heightmap[r][c], prep.mcElevMeters[idx]);
+                assertEquals(wg.biomeIds[r][c], prep.mcBaseBiomeIds[idx]);
+                if (prep.mcBaseBiomeIds[idx] == BiomeClassifier.SWAMP) {
+                    sawSwamp = true;
+                }
+            }
+        }
+        assertTrue(sawSwamp, "Expected BiomeClassifier to produce SWAMP (6) on flat warm humid lowland");
+
+        // Verify passing baseBiomeId=6 vs hardcoded 1 affects erosion inside TerrainDiffusionBiomeSource
+        WorldScaleManager.setScaleForTesting(1);
+        try {
+            TerrainDiffusionBiomeSource bs = StandaloneBiomeBootstrap.createBiomeSource(List.of());
+            boolean foundErosionDiff = false;
+            for (int r = 0; r < H && !foundErosionDiff; r++) {
+                for (int c = 0; c < W && !foundErosionDiff; c++) {
+                    int idx = r * W + c;
+                    if (prep.mcBaseBiomeIds[idx] != BiomeClassifier.SWAMP) continue;
+                    int bx = nativeJ0 + c, bz = nativeI0 + r;
+                    BiomeClimateSample withSwamp = bs.sampleSurfaceBiomeAndClimate(
+                            bx, bz, prep.mcElevMeters[idx], BiomeClassifier.SWAMP, prep.mcSlope[idx],
+                            prep.mcTempC[idx], prep.mcPrecip[idx], true);
+                    BiomeClimateSample withPlains = bs.sampleSurfaceBiomeAndClimate(
+                            bx, bz, prep.mcElevMeters[idx], BiomeClassifier.PLAINS, prep.mcSlope[idx],
+                            prep.mcTempC[idx], prep.mcPrecip[idx], true);
+                    if (Math.abs(withSwamp.erosion() - withPlains.erosion()) > 1e-4f) {
+                        assertTrue(withSwamp.erosion() >= 0.56f && withSwamp.erosion() <= 0.95f);
+                        foundErosionDiff = true;
+                    }
+                }
+            }
+            assertTrue(foundErosionDiff, "Passing baseBiomeId=SWAMP must alter erosion compared to hardcoded PLAINS");
+        } finally {
+            WorldScaleManager.setScaleForTesting(WorldScaleManager.DEFAULT_SCALE);
+        }
+    }
+
+    @Test
+    void upsampledStripPreparationMatchesSingleBlockWindowAndKeepsRawTdSeparate() {
+        for (int scale : new int[]{2, 4}) {
+            int nativeI0 = -4, nativeJ0 = 6, H = 10, W = 8, pad = 3;
+            int pH = H + 2 * pad, pW = W + 2 * pad;
+            int pPlane = pH * pW;
+            float[] paddedElev = new float[pPlane];
+            float[] paddedClim = new float[5 * pPlane];
+            for (int r = 0; r < pH; r++) {
+                for (int c = 0; c < pW; c++) {
+                    int idx = r * pW + c;
+                    // Steep synthetic slope so addElevationNoise visibly alters block-space elevation
+                    paddedElev[idx] = 400.0f + 45.0f * r + 35.0f * c;
+                    paddedClim[idx] = 14.0f + 0.5f * r;
+                    paddedClim[pPlane + idx] = 500.0f;
+                    paddedClim[2 * pPlane + idx] = 1100.0f + 20.0f * c;
+                    paddedClim[3 * pPlane + idx] = 40.0f;
+                    paddedClim[4 * pPlane + idx] = -0.0065f;
+                }
+            }
+
+            PreparedDetailData prep = LocalTerrainProvider.prepareDetailDataFromNative(
+                    nativeI0, nativeJ0, H, W, scale, pad, paddedElev, paddedClim, true);
+
+            // Compute exact single block-space window reference using prepareUpsampled directly
+            int bi1 = nativeI0 * scale - 1;
+            int bj1 = nativeJ0 * scale - 1;
+            int bi2 = (nativeI0 + H) * scale + 1;
+            int bj2 = (nativeJ0 + W) * scale + 1;
+            int i1n = Math.floorDiv(bi1, scale);
+            int j1n = Math.floorDiv(bj1, scale);
+            int i2n = -Math.floorDiv(-bi2, scale);
+            int j2n = -Math.floorDiv(-bj2, scale);
+            int i1p = i1n - 2, j1p = j1n - 2;
+            int nH = (i2n + 2) - i1p, nW = (j2n + 2) - j1p;
+
+            float[] refElev = new float[nH * nW];
+            float[] refClim = new float[4 * nH * nW];
+            int srcR0 = i1p - (nativeI0 - pad), srcC0 = j1p - (nativeJ0 - pad);
+            for (int r = 0; r < nH; r++) {
+                System.arraycopy(paddedElev, (srcR0 + r) * pW + srcC0, refElev, r * nW, nW);
+                for (int ch = 0; ch < 4; ch++) {
+                    System.arraycopy(paddedClim, ch * pPlane + (srcR0 + r) * pW + srcC0,
+                            refClim, ch * nH * nW + r * nW, nW);
+                }
+            }
+            HeightmapData ref = LocalTerrainProvider.prepareUpsampled(
+                    bi1, bj1, bi2, bj2, scale, i1n, j1n, nH, nW, refElev, refClim);
+
+            float pixelSizeM = WorldPipelineModelConfig.nativeResolution() / scale;
+            int refPlane = ref.width * ref.height;
+            boolean sawElevDiffFromRaw = false;
+            for (int r = 0; r < H; r++) {
+                int lz = 1 + r * scale;
+                for (int c = 0; c < W; c++) {
+                    int lx = 1 + c * scale;
+                    int idx = r * W + c;
+                    int rIdx = lz * ref.width + lx;
+                    assertEquals(ref.heightmap[lz][lx], prep.mcElevMeters[idx], "scale=" + scale + " elev at " + r + "," + c);
+                    assertEquals(ref.biomeIds[lz][lx], prep.mcBaseBiomeIds[idx], "scale=" + scale + " biome at " + r + "," + c);
+                    float refSlope = TerrainDiffusionBiomeSource.computeLocalSlope(
+                            ref.heightmap, ref.width, ref.height, lx, lz, pixelSizeM);
+                    assertEquals(refSlope, prep.mcSlope[idx], 1e-5f, "scale=" + scale + " slope at " + r + "," + c);
+                    assertEquals(ref.climate[rIdx], prep.mcTempC[idx], 1e-5f);
+                    assertEquals(Math.max(0f, ref.climate[2 * refPlane + rIdx]), prep.mcPrecip[idx], 1e-5f);
+
+                    float rawE = paddedElev[(r + pad) * pW + (c + pad)];
+                    assertEquals(rawE, prep.rawElev[idx], 1e-6f);
+                    if (Math.abs(prep.mcElevMeters[idx] - Math.floor(rawE)) > 0.5f) {
+                        sawElevDiffFromRaw = true;
+                    }
+                }
+            }
+            assertTrue(sawElevDiffFromRaw, "Expected upsampled+noisy MC elevation to differ from raw native model elevation at scale=" + scale);
+        }
+    }
+}
