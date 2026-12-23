@@ -416,6 +416,10 @@
         grid-row: 2;
       }
 
+      .map-container,
+      .cmp-cell {
+        container-type: size;
+      }
       .map-container {
         grid-column: 2;
         grid-row: 2;
@@ -423,14 +427,28 @@
         overflow: hidden;
         background: #090b11;
         border-radius: 3px;
-        cursor: crosshair;
       }
-      .map-img {
-        width: 100%;
-        height: 100%;
-        object-fit: contain;
+      .map-img,
+      .cmp-img {
+        position: absolute;
+        top: 50%;
+        left: 50%;
+        width: min(100cqw, 100cqh);
+        height: min(100cqw, 100cqh);
+        aspect-ratio: 1 / 1;
+        object-fit: fill;
+        transform: translate(-50%, -50%);
         display: block;
+        cursor: crosshair;
         transition: opacity 0.15s;
+      }
+      @supports not (width: 1cqw) {
+        .map-img,
+        .cmp-img {
+          width: 100%;
+          height: 100%;
+          object-fit: contain;
+        }
       }
       .map-img.loading {
         opacity: 0.35;
@@ -483,12 +501,6 @@
         border-radius: 3px;
         font-size: 10px;
         padding: 0 3px;
-      }
-      .cmp-img {
-        width: 100%;
-        height: 100%;
-        object-fit: contain;
-        display: block;
       }
       .crosshair-h,
       .crosshair-v {
@@ -545,8 +557,7 @@
 
       .tile-marker {
         position: absolute;
-        border: 2px solid var(--highlight);
-        box-shadow: 0 0 0 1px rgba(249, 115, 22, 0.3);
+        box-shadow: inset 0 0 0 2px var(--highlight);
         pointer-events: none;
         display: none;
       }
@@ -1085,9 +1096,62 @@
       function clamp(v, lo, hi) {
         return Math.min(Math.max(v, lo), hi);
       }
+      let coarseDisplayBounds = null;
+      let coarseLoadVersion = 0;
+
       function coarseBounds() {
         const { coarseOffsetI: oi, coarseOffsetJ: oj, coarseWindow: w } = state;
         return { ci0: oi - w, ci1: oi + w, cj0: oj - w, cj1: oj + w };
+      }
+      function sameBounds(a, b) {
+        return (
+          a != null &&
+          b != null &&
+          a.ci0 === b.ci0 &&
+          a.ci1 === b.ci1 &&
+          a.cj0 === b.cj0 &&
+          a.cj1 === b.cj1
+        );
+      }
+      function coarseBoundsFromUrl(url) {
+        const params = new URL(url, window.location.href).searchParams;
+        return {
+          ci0: Number(params.get("ci0")),
+          ci1: Number(params.get("ci1")),
+          cj0: Number(params.get("cj0")),
+          cj1: Number(params.get("cj1")),
+        };
+      }
+      function imageContentRect(img) {
+        const box = img.getBoundingClientRect();
+        if (!img.naturalWidth || !img.naturalHeight) {
+          return {
+            left: box.left,
+            top: box.top,
+            width: box.width,
+            height: box.height,
+          };
+        }
+        const scale = Math.min(
+          box.width / img.naturalWidth,
+          box.height / img.naturalHeight,
+        );
+        const width = img.naturalWidth * scale;
+        const height = img.naturalHeight * scale;
+        return {
+          left: box.left + (box.width - width) / 2,
+          top: box.top + (box.height - height) / 2,
+          width,
+          height,
+        };
+      }
+      function imageEventPosition(e, img) {
+        const rect = imageContentRect(img);
+        if (!rect.width || !rect.height) return null;
+        const col = (e.clientX - rect.left) / rect.width;
+        const row = (e.clientY - rect.top) / rect.height;
+        if (col < 0 || col >= 1 || row < 0 || row >= 1) return null;
+        return { row, col, rect };
       }
       function biomeFilterQuery() {
         if (state.selectedBiomes.size === 0) return "";
@@ -1287,7 +1351,11 @@
       }
 
       function loadCoarse() {
+        coarseLoadVersion++;
+        coarseDisplayBounds = null;
         state.coarseData = null;
+        hideTooltip();
+        tileMarker.style.display = "none";
         coarseImg.classList.add("loading");
         coarseSpinner.classList.add("active");
         coarsePlaceholder.style.display = "none";
@@ -1295,8 +1363,8 @@
         updateHistogramPreview();
       }
 
-      async function loadCoarseData() {
-        const { ci0, ci1, cj0, cj1 } = coarseBounds();
+      async function loadCoarseData(bounds, version) {
+        const { ci0, ci1, cj0, cj1 } = bounds;
         try {
           const [dataRes, bioRes] = await Promise.all([
             fetch(
@@ -1308,9 +1376,25 @@
                 )
               : Promise.resolve(null),
           ]);
-          state.coarseData = await dataRes.json();
+          if (
+            version !== coarseLoadVersion ||
+            !sameBounds(bounds, coarseDisplayBounds)
+          )
+            return;
+          const data = await dataRes.json();
+          if (
+            version !== coarseLoadVersion ||
+            !sameBounds(bounds, coarseDisplayBounds)
+          )
+            return;
+          state.coarseData = data;
           if (bioRes && bioRes.ok) {
             const bj = await bioRes.json();
+            if (
+              version !== coarseLoadVersion ||
+              !sameBounds(bounds, coarseDisplayBounds)
+            )
+              return;
             state.coarseBiomes = bj.biomes || [];
           } else {
             state.coarseBiomes = [];
@@ -1503,8 +1587,7 @@
               "aria-pressed",
               String(state.selectedBiomes.has(b.id)),
             );
-            if (String(state.channel) === "mc_biome")
-              coarseImg.src = coarseUrl();
+            if (String(state.channel) === "mc_biome") loadCoarse();
             if (state.detailCI !== null && !state.coarseOnly) {
               if (state.compareMode) cmpBr.src = detailUrl("mc_biome");
               else if (state.detailMode === "mc_biome")
@@ -1520,7 +1603,7 @@
         .addEventListener("click", () => {
           state.selectedBiomes.clear();
           renderBiomeLegend();
-          if (String(state.channel) === "mc_biome") coarseImg.src = coarseUrl();
+          if (String(state.channel) === "mc_biome") loadCoarse();
           if (state.detailCI !== null && !state.coarseOnly) {
             if (state.compareMode) cmpBr.src = detailUrl("mc_biome");
             else if (state.detailMode === "mc_biome")
@@ -1532,12 +1615,14 @@
 
       // ── Image events ──
       coarseImg.onload = () => {
+        const bounds = coarseBoundsFromUrl(coarseImg.currentSrc || coarseImg.src);
+        coarseDisplayBounds = bounds;
         coarseImg.classList.remove("loading");
         coarseSpinner.classList.remove("active");
-        const { ci0, ci1, cj0, cj1 } = coarseBounds();
+        const { ci0, ci1, cj0, cj1 } = bounds;
         coarseInfo.textContent = `ci=[${ci0}…${ci1}), cj=[${cj0}…${cj1})`;
         updateTileMarker();
-        loadCoarseData();
+        loadCoarseData(bounds, coarseLoadVersion);
       };
       coarseImg.onerror = () => {
         coarseImg.classList.remove("loading");
@@ -1556,11 +1641,11 @@
       };
 
       function updateTileMarker() {
-        if (state.detailCI === null) {
+        if (state.detailCI === null || !coarseDisplayBounds) {
           tileMarker.style.display = "none";
           return;
         }
-        const { ci0, ci1, cj0, cj1 } = coarseBounds();
+        const { ci0, ci1, cj0, cj1 } = coarseDisplayBounds;
         const { detailCI: dci, detailCJ: dcj } = state;
         if (dci < ci0 || dci >= ci1 || dcj < cj0 || dcj >= cj1) {
           tileMarker.style.display = "none";
@@ -1568,11 +1653,25 @@
         }
         const tI = ci1 - ci0,
           tJ = cj1 - cj0;
-        tileMarker.style.left = ((dcj - cj0) / tJ) * 100 + "%";
-        tileMarker.style.top = ((dci - ci0) / tI) * 100 + "%";
-        tileMarker.style.width = (1 / tJ) * 100 + "%";
-        tileMarker.style.height = (1 / tI) * 100 + "%";
+        const imageRect = imageContentRect(coarseImg);
+        const containerRect = coarseContainer.getBoundingClientRect();
+        tileMarker.style.left =
+          imageRect.left -
+          containerRect.left +
+          ((dcj - cj0) / tJ) * imageRect.width +
+          "px";
+        tileMarker.style.top =
+          imageRect.top -
+          containerRect.top +
+          ((dci - ci0) / tI) * imageRect.height +
+          "px";
+        tileMarker.style.width = imageRect.width / tJ + "px";
+        tileMarker.style.height = imageRect.height / tI + "px";
         tileMarker.style.display = "block";
+      }
+      window.addEventListener("resize", updateTileMarker);
+      if ("ResizeObserver" in window) {
+        new ResizeObserver(updateTileMarker).observe(coarseContainer);
       }
 
       // ── Tooltips ──
@@ -1594,15 +1693,18 @@
       }
 
       coarseImg.addEventListener("mousemove", (e) => {
-        if (!state.coarseData) return;
+        if (!state.coarseData || !coarseDisplayBounds) {
+          hideTooltip();
+          return;
+        }
+        const position = imageEventPosition(e, coarseImg);
+        if (!position) {
+          hideTooltip();
+          return;
+        }
         const { ci0, ci1, cj0, cj1, channels, mc } = state.coarseData;
-        const rect = coarseImg.getBoundingClientRect();
-        const ci = Math.floor(
-          ci0 + ((e.clientY - rect.top) / rect.height) * (ci1 - ci0),
-        );
-        const cj = Math.floor(
-          cj0 + ((e.clientX - rect.left) / rect.width) * (cj1 - cj0),
-        );
+        const ci = Math.floor(ci0 + position.row * (ci1 - ci0));
+        const cj = Math.floor(cj0 + position.col * (cj1 - cj0));
         const row = ci - ci0,
           col = cj - cj0;
         if (row < 0 || row >= ci1 - ci0 || col < 0 || col >= cj1 - cj0) return;
@@ -1633,13 +1735,19 @@
       coarseImg.addEventListener("mouseleave", hideTooltip);
 
       coarseImg.addEventListener("click", (e) => {
-        const { ci0, ci1, cj0, cj1 } = coarseBounds();
-        const rect = coarseImg.getBoundingClientRect();
-        state.detailCI = Math.floor(
-          ci0 + ((e.clientY - rect.top) / rect.height) * (ci1 - ci0),
+        if (!coarseDisplayBounds) return;
+        const position = imageEventPosition(e, coarseImg);
+        if (!position) return;
+        const { ci0, ci1, cj0, cj1 } = coarseDisplayBounds;
+        state.detailCI = clamp(
+          Math.floor(ci0 + position.row * (ci1 - ci0)),
+          ci0,
+          ci1 - 1,
         );
-        state.detailCJ = Math.floor(
-          cj0 + ((e.clientX - rect.left) / rect.width) * (cj1 - cj0),
+        state.detailCJ = clamp(
+          Math.floor(cj0 + position.col * (cj1 - cj0)),
+          cj0,
+          cj1 - 1,
         );
         state.detailPanI = 0;
         state.detailPanJ = 0;
@@ -1695,22 +1803,19 @@
       }
 
       detailImg.addEventListener("mousemove", (e) => {
-        const rect = detailImg.getBoundingClientRect();
-        renderDetailTooltip(
-          e,
-          (e.clientY - rect.top) / rect.height,
-          (e.clientX - rect.left) / rect.width,
-        );
+        const position = imageEventPosition(e, detailImg);
+        if (!position) {
+          hideTooltip();
+          return;
+        }
+        renderDetailTooltip(e, position.row, position.col);
       });
       detailImg.addEventListener("mouseleave", hideTooltip);
       detailImg.addEventListener("click", (e) => {
-        const rect = detailImg.getBoundingClientRect();
-        const row = Math.floor(
-          ((e.clientY - rect.top) / rect.height) * DETAIL_SIZE,
-        );
-        const col = Math.floor(
-          ((e.clientX - rect.left) / rect.width) * DETAIL_SIZE,
-        );
+        const position = imageEventPosition(e, detailImg);
+        if (!position) return;
+        const row = Math.floor(position.row * DETAIL_SIZE);
+        const col = Math.floor(position.col * DETAIL_SIZE);
         showDetailCoords(
           clamp(row, 0, DETAIL_SIZE - 1),
           clamp(col, 0, DETAIL_SIZE - 1),
@@ -1722,37 +1827,53 @@
         compareGrid.querySelectorAll(".cmp-cell").forEach((cell) => {
           const h = cell.querySelector(".crosshair-h");
           const v = cell.querySelector(".crosshair-v");
+          const img = cell.querySelector(".cmp-img");
           if (!show) {
             h.style.display = "none";
             v.style.display = "none";
             return;
           }
+          const imageRect = imageContentRect(img);
+          const cellRect = cell.getBoundingClientRect();
           h.style.display = "block";
           v.style.display = "block";
-          h.style.top = normRow * 100 + "%";
-          v.style.left = normCol * 100 + "%";
+          h.style.left =
+            imageRect.left - cellRect.left - cell.clientLeft + "px";
+          h.style.right = "auto";
+          h.style.width = imageRect.width + "px";
+          h.style.top =
+            imageRect.top - cellRect.top - cell.clientTop + normRow * imageRect.height + "px";
+          v.style.top = imageRect.top - cellRect.top - cell.clientTop + "px";
+          v.style.bottom = "auto";
+          v.style.height = imageRect.height + "px";
+          v.style.left =
+            imageRect.left -
+            cellRect.left -
+            cell.clientLeft +
+            normCol * imageRect.width +
+            "px";
         });
       }
       compareGrid.querySelectorAll(".cmp-img").forEach((img) => {
         img.addEventListener("mousemove", (e) => {
-          const rect = img.getBoundingClientRect();
-          const nr = clamp((e.clientY - rect.top) / rect.height, 0, 1);
-          const nc = clamp((e.clientX - rect.left) / rect.width, 0, 1);
-          updateCrosshairs(nr, nc, true);
-          renderDetailTooltip(e, nr, nc);
+          const position = imageEventPosition(e, img);
+          if (!position) {
+            updateCrosshairs(0, 0, false);
+            hideTooltip();
+            return;
+          }
+          updateCrosshairs(position.row, position.col, true);
+          renderDetailTooltip(e, position.row, position.col);
         });
         img.addEventListener("mouseleave", () => {
           updateCrosshairs(0, 0, false);
           hideTooltip();
         });
         img.addEventListener("click", (e) => {
-          const rect = img.getBoundingClientRect();
-          const row = Math.floor(
-            ((e.clientY - rect.top) / rect.height) * DETAIL_SIZE,
-          );
-          const col = Math.floor(
-            ((e.clientX - rect.left) / rect.width) * DETAIL_SIZE,
-          );
+          const position = imageEventPosition(e, img);
+          if (!position) return;
+          const row = Math.floor(position.row * DETAIL_SIZE);
+          const col = Math.floor(position.col * DETAIL_SIZE);
           showDetailCoords(
             clamp(row, 0, DETAIL_SIZE - 1),
             clamp(col, 0, DETAIL_SIZE - 1),
@@ -1818,7 +1939,7 @@
       }
 
       coarseShade.addEventListener("change", () => {
-        if (String(state.channel) === "mc_biome") coarseImg.src = coarseUrl();
+        if (String(state.channel) === "mc_biome") loadCoarse();
         if (state.detailCI !== null && !state.coarseOnly) {
           if (state.compareMode) cmpBr.src = detailUrl("mc_biome");
           else if (state.detailMode === "mc_biome")
