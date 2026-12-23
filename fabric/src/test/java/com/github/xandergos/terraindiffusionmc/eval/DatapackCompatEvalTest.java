@@ -254,9 +254,11 @@ public class DatapackCompatEvalTest {
                 }
             }
 
-            // 2. Mushroom fields requires macro-ocean isolation when coarse data is available.
-            LocalTerrainProvider.setTestHeightmapSupplier((i1, j1, i2, j2) -> uniformTile(i2 - i1, j2 - j1, (short) 50, 14.0f, 900.0f));
+            // 2. Mushroom fields requires captured macro-ocean isolation, not current cache state.
             LocalTerrainProvider.setTestCoarseSupplier((ci, cj, allowCompute) -> new CoarseSample((short) 200, 14.0f, 900.0f));
+            LocalTerrainProvider.setTestHeightmapSupplier((i1, j1, i2, j2) -> uniformTile(
+                    i2 - i1, j2 - j1, (short) 50, 14.0f, 900.0f,
+                    Boolean.TRUE.equals(TerrainDiffusionBiomeSource.evaluateMacroOceanIsolation(j1, i1))));
             int inlandMushroom = 0;
             for (int x = -2048; x <= 2048; x += 32) {
                 for (int z = -2048; z <= 2048; z += 32) {
@@ -271,7 +273,14 @@ public class DatapackCompatEvalTest {
                     "Land surrounded by continental coarse neighbors must not emit mushroom_fields");
 
             LocalTerrainProvider.setTestCoarseSupplier((ci, cj, allowCompute) -> new CoarseSample((short) -500, 14.0f, 900.0f));
-            LocalTerrainProvider.setTestHeightmapSupplier((i1, j1, i2, j2) -> uniformTile(i2 - i1, j2 - j1, (short) 50, 14.0f, 900.0f));
+            Holder<Biome> cachedInlandBiome = source.getNoiseBiome(
+                    QuartPos.fromBlock(2048), QuartPos.fromBlock(64), QuartPos.fromBlock(2048), sampler);
+            assertFalse(cachedInlandBiome.is(Biomes.MUSHROOM_FIELDS),
+                    "Changing coarse cache residency must not change an already captured terrain tile");
+
+            LocalTerrainProvider.setTestHeightmapSupplier((i1, j1, i2, j2) -> uniformTile(
+                    i2 - i1, j2 - j1, (short) 50, 14.0f, 900.0f,
+                    Boolean.TRUE.equals(TerrainDiffusionBiomeSource.evaluateMacroOceanIsolation(j1, i1))));
             int islandMushroom = 0;
             for (int x = -2048; x <= 2048; x += 32) {
                 for (int z = -2048; z <= 2048; z += 32) {
@@ -322,6 +331,14 @@ public class DatapackCompatEvalTest {
             }
             assertTrue(channelRivers > 0,
                     "Narrow submerged channel flanked by dry land should still produce river columns");
+            for (int z = -1024; z <= 1024; z += 16) {
+                for (int x = 80; x <= 2048; x += 64) {
+                    Holder<Biome> b = source.getNoiseBiome(
+                            QuartPos.fromBlock(x), QuartPos.fromBlock(64), QuartPos.fromBlock(z), sampler);
+                    assertFalse(b.is(Biomes.BEACH) || b.is(Biomes.SNOWY_BEACH) || b.is(Biomes.STONY_SHORE),
+                            "Banks beside enclosed inland channels must not receive coastal biomes at " + x + "," + z);
+                }
+            }
 
             // 4. Flat inland low-elevation terrain (10m, no ocean nearby) must not emit beach or stony_shore.
             LocalTerrainProvider.setTestHeightmapSupplier((i1, j1, i2, j2) -> uniformTile(i2 - i1, j2 - j1, (short) 10, 14.0f, 900.0f));
@@ -412,9 +429,16 @@ public class DatapackCompatEvalTest {
     }
 
     private static HeightmapData uniformTile(int h, int w, short elev, float tempC, float precip) {
+        return uniformTile(h, w, elev, tempC, precip, true);
+    }
+
+    private static HeightmapData uniformTile(
+            int h, int w, short elev, float tempC, float precip, boolean macroOceanIsolated) {
         short[][] hm = new short[h][w];
         short[][] bm = new short[h][w];
         float[] clim = new float[5 * h * w];
+        boolean[] macroIsolation = new boolean[h * w];
+        Arrays.fill(macroIsolation, macroOceanIsolated);
         int plane = h * w;
         short bid = elev < 0 ? (short) 44 : (short) 1;
         for (int r = 0; r < h; r++) {
@@ -429,7 +453,7 @@ public class DatapackCompatEvalTest {
                 clim[4 * plane + idx] = -0.006f;
             }
         }
-        return new HeightmapData(hm, bm, w, h, clim);
+        return new HeightmapData(hm, bm, w, h, clim, null, 0, macroIsolation);
     }
 
     private static String vanillaSampleMissing(Set<ResourceLocation> found) {
@@ -540,13 +564,16 @@ public class DatapackCompatEvalTest {
         for (short[] row : biomeIds)
             Arrays.fill(row, (short) 1);
         HeightmapData cachedSpawnTile = new HeightmapData(heights, biomeIds, tileSize, tileSize);
+        HeightmapData desertTile = uniformTile(tileSize, tileSize, (short) 120, 28.0f, 120.0f, false);
 
         java.util.concurrent.atomic.AtomicInteger highResFetches = new java.util.concurrent.atomic.AtomicInteger();
         java.util.concurrent.atomic.AtomicInteger uncachedCoarseComputes = new java.util.concurrent.atomic.AtomicInteger();
 
         LocalTerrainProvider.setTestHeightmapSupplier((i1, j1, i2, j2) -> {
             highResFetches.incrementAndGet();
-            return cachedSpawnTile;
+            return j1 >= 9 * LocalTerrainProvider.blocksPerCoarsePixel()
+                    ? desertTile
+                    : cachedSpawnTile;
         });
         LocalTerrainProvider.setTestCoarseSupplier((ci, cj, allowCompute) -> {
             boolean inPrewarmedCenter = ci >= -8 && ci < 8 && cj >= -8 && cj < 8;
@@ -617,15 +644,17 @@ public class DatapackCompatEvalTest {
             assertNotNull(foundPlains, "Already-cached spawn tile should satisfy horizontal locate");
             assertEquals(0, highResFetches.get());
 
-            // 3. /locate biome (findClosestBiome3d) uses coarse sampling when tiles aren't
-            // cached
+            // 3. /locate biome uses coarse sampling to bound exact high-resolution
+            // verification when tiles aren't cached.
             var foundDesert = source.findClosestBiome3d(
                     new BlockPos(0, 80, 0), 8192, 512, 64, h -> h.is(Biomes.DESERT),
                     Climate.empty(), null);
             assertNotNull(foundDesert,
-                    "Coarse locate should find desert without running 256x256 tile inference");
-            assertEquals(0, highResFetches.get(),
-                    "Real-pipeline /locate biome must never trigger uncached 256x256 diffusion tiles");
+                    "Coarse locate should find desert after bounded exact verification");
+            assertTrue(highResFetches.get() > 0,
+                    "Interactive /locate should verify a coarse locality candidate with detailed terrain");
+            assertTrue(highResFetches.get() <= Integer.getInteger("terraindiffusion.locateMaxCoarseTiles", 9),
+                    "Interactive /locate must bound detailed terrain verification");
             assertTrue(uncachedCoarseComputes.get() > 0,
                     "Interactive 3D biome locate should sample coarse tiles when searching beyond pre-warmed area");
 

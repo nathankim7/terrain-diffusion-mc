@@ -181,14 +181,16 @@ public final class CoarseElevationHistogram {
             binMax = binMin + 1.0;
         }
         double binWidth;
+        int alignedZeroBin = -1;
         if (opts.minOverride == null && opts.maxOverride == null && binMin < 0.0 && binMax > 0.0 && opts.bins >= 2) {
             // Align automatic bin edges to 0 so no bar merges ocean (<0) and land (>=0) pixels.
             double approxWidth = (binMax - binMin) / opts.bins;
             int negBins = Math.max(1, Math.min(opts.bins - 1, (int) Math.round(-binMin / approxWidth)));
             int posBins = opts.bins - negBins;
-            binWidth = Math.max(-binMin / negBins, binMax / posBins);
+            binWidth = Math.nextUp(Math.max(-binMin / negBins, binMax / posBins));
             binMin = -negBins * binWidth;
             binMax = posBins * binWidth;
+            alignedZeroBin = negBins;
         } else {
             binWidth = (binMax - binMin) / opts.bins;
         }
@@ -197,7 +199,12 @@ public final class CoarseElevationHistogram {
             if (v < binMin || v > binMax) {
                 continue;
             }
-            int idx = (int) Math.floor((v - binMin) / binWidth);
+            int idx;
+            if (alignedZeroBin >= 0) {
+                idx = alignedZeroBin + (int) Math.floor(v / binWidth);
+            } else {
+                idx = (int) Math.floor((v - binMin) / binWidth);
+            }
             if (idx >= opts.bins) {
                 idx = opts.bins - 1;
             }

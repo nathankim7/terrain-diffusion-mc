@@ -163,4 +163,41 @@ class PreparedDetailDataTest {
             assertTrue(sawElevDiffFromRaw, "Expected upsampled+noisy MC elevation to differ from raw native model elevation at scale=" + scale);
         }
     }
+
+    @Test
+    void upsampledBiomePaddingUsesTheSameNoisyElevationAsTheCenter() {
+        int scale = 2;
+        int i1 = 0, j1 = 0, H = 4, W = 4;
+        int blockBiomePad = LocalTerrainProvider.BIOME_ELEV_PAD;
+        int nativePad = 10;
+        int i1n = Math.floorDiv(i1, scale) - nativePad;
+        int j1n = Math.floorDiv(j1, scale) - nativePad;
+        int nH = -Math.floorDiv(-(i1 + H), scale) + nativePad - i1n;
+        int nW = -Math.floorDiv(-(j1 + W), scale) + nativePad - j1n;
+        int nativePlane = nH * nW;
+        float[] elev = new float[nativePlane];
+        float[] climate = new float[4 * nativePlane];
+        for (int r = 0; r < nH; r++) {
+            for (int c = 0; c < nW; c++) {
+                int idx = r * nW + c;
+                elev[idx] = 400.0f + 45.0f * r + 35.0f * c;
+                climate[idx] = 14.0f;
+                climate[2 * nativePlane + idx] = 900.0f;
+            }
+        }
+
+        HeightmapData padded = LocalTerrainProvider.prepareUpsampled(
+                i1, j1, i1 + H, j1 + W, scale, i1n, j1n, nH, nW,
+                nativePad, blockBiomePad, elev, climate);
+
+        assertEquals((H + 2 * blockBiomePad) * (W + 2 * blockBiomePad), padded.elevPadded.length);
+        for (int r = 0; r < H; r++) {
+            for (int c = 0; c < W; c++) {
+                assertEquals(
+                        padded.heightmap[r][c],
+                        padded.elevAtOffset(c, r, 0, 0),
+                        "Padded biome elevation must include the same noise as the final center height");
+            }
+        }
+    }
 }

@@ -462,15 +462,16 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
         }
         boolean nearOcean = isNearOcean(data, localX, localZ, elevMeters);
         boolean riverEnclosed = isRiverEnclosed(data, localX, localZ, elevMeters);
+        boolean macroOceanIsolated = data.isMacroOceanIsolated(localX, localZ);
         return classifyAtBlock(state, blockX, blockY, blockZ, elevMeters, baseBiomeId, slope, tempC, precip,
-                hasClimate, nearOcean, riverEnclosed);
+                hasClimate, nearOcean, riverEnclosed, macroOceanIsolated);
     }
 
     /** Returns true when a low-lying dry column is within {@link #COAST_RADIUS_BLOCKS} of ocean. */
     public static boolean isNearOcean(HeightmapData data, int localX, int localZ, short elevMeters) {
         return elevMeters >= 0
                 && elevMeters <= COAST_MAX_ELEV_METERS
-                && hasWaterWithin(data, localX, localZ, COAST_RADIUS_BLOCKS);
+                && hasOceanWithin(data, localX, localZ, COAST_RADIUS_BLOCKS);
     }
 
     /** Returns true when a shallow submerged column is flanked by dry land on opposing sides. */
@@ -518,8 +519,19 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
             short elevMeters, short baseBiomeId, float slope,
             float tempC, float precip, boolean hasClimate,
             boolean nearOcean, boolean riverEnclosed) {
+        return sampleBiomeAndClimate(blockX, blockY, blockZ,
+                elevMeters, baseBiomeId, slope, tempC, precip, hasClimate,
+                nearOcean, riverEnclosed, true);
+    }
+
+    public BiomeClimateSample sampleBiomeAndClimate(
+            int blockX, int blockY, int blockZ,
+            short elevMeters, short baseBiomeId, float slope,
+            float tempC, float precip, boolean hasClimate,
+            boolean nearOcean, boolean riverEnclosed, boolean macroOceanIsolated) {
         return sampleAtBlock(ensureResolved(), blockX, blockY, blockZ,
-                elevMeters, baseBiomeId, slope, tempC, precip, hasClimate, nearOcean, riverEnclosed);
+                elevMeters, baseBiomeId, slope, tempC, precip, hasClimate,
+                nearOcean, riverEnclosed, macroOceanIsolated);
     }
 
     /**
@@ -538,25 +550,37 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
             short elevMeters, short baseBiomeId, float slope,
             float tempC, float precip, boolean hasClimate,
             boolean nearOcean, boolean riverEnclosed) {
+        return sampleSurfaceBiomeAndClimate(blockX, blockZ,
+                elevMeters, baseBiomeId, slope, tempC, precip, hasClimate,
+                nearOcean, riverEnclosed, true);
+    }
+
+    public BiomeClimateSample sampleSurfaceBiomeAndClimate(
+            int blockX, int blockZ,
+            short elevMeters, short baseBiomeId, float slope,
+            float tempC, float precip, boolean hasClimate,
+            boolean nearOcean, boolean riverEnclosed, boolean macroOceanIsolated) {
         int surfaceY = HeightConverter.convertToMinecraftHeight(elevMeters);
         return sampleAtBlock(ensureResolved(), blockX, surfaceY, blockZ,
-                elevMeters, baseBiomeId, slope, tempC, precip, hasClimate, nearOcean, riverEnclosed);
+                elevMeters, baseBiomeId, slope, tempC, precip, hasClimate,
+                nearOcean, riverEnclosed, macroOceanIsolated);
     }
 
     private static Holder<Biome> classifyAtBlock(
             ResolvedState state, int blockX, int blockY, int blockZ,
             short elevMeters, short baseBiomeId, float slope,
             float tempC, float precip, boolean hasClimate,
-            boolean nearOcean, boolean riverEnclosed) {
+            boolean nearOcean, boolean riverEnclosed, boolean macroOceanIsolated) {
         return sampleAtBlock(state, blockX, blockY, blockZ,
-                elevMeters, baseBiomeId, slope, tempC, precip, hasClimate, nearOcean, riverEnclosed).biome();
+                elevMeters, baseBiomeId, slope, tempC, precip, hasClimate,
+                nearOcean, riverEnclosed, macroOceanIsolated).biome();
     }
 
     private static BiomeClimateSample sampleAtBlock(
             ResolvedState state, int blockX, int blockY, int blockZ,
             short elevMeters, short baseBiomeId, float slope,
             float tempC, float precip, boolean hasClimate,
-            boolean nearOcean, boolean riverEnclosed) {
+            boolean nearOcean, boolean riverEnclosed, boolean macroOceanIsolated) {
         Holder<Biome> defaultEntry = state.fallbackBiome();
         int surfaceY = HeightConverter.convertToMinecraftHeight(elevMeters);
         int belowSurface = surfaceY - blockY;
@@ -570,7 +594,7 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
         float eNoise = EROSION_NOISE.GetNoise(blockX, blockZ);
         float wNoise = WEIRDNESS_NOISE.GetNoise(blockX, blockZ);
 
-        boolean mushroomIsland = isMushroomIsland(elevMeters, cNoise, blockX, blockZ);
+        boolean mushroomIsland = isMushroomIsland(elevMeters, cNoise, macroOceanIsolated);
         float continentalness = computeContinentalness(elevMeters, cNoise, nearOcean, mushroomIsland);
         float erosion = computeErosion(elevMeters, slope, baseBiomeId, eNoise, nearOcean, mushroomIsland);
         float weirdness = clamp(wNoise * 2.35f, -0.95f, 0.95f);
@@ -726,14 +750,17 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
         return new float[] { clamp(temp, -0.98f, 0.98f), clamp(humid, -0.98f, 0.98f) };
     }
 
-    private static boolean hasWaterWithin(HeightmapData data, int localX, int localZ, int radius) {
+    private static boolean hasOceanWithin(HeightmapData data, int localX, int localZ, int radius) {
         int r2 = radius * radius;
         for (int dz = -radius; dz <= radius; dz++) {
             for (int dx = -radius; dx <= radius; dx++) {
                 if ((dx == 0 && dz == 0) || dx * dx + dz * dz > r2) {
                     continue;
                 }
-                if (data.elevAtOffset(localX, localZ, dx, dz) < 0) {
+                int waterX = localX + dx;
+                int waterZ = localZ + dz;
+                if (data.elevAtOffset(localX, localZ, dx, dz) < 0
+                        && !isEnclosedByLand(data, waterX, waterZ, RIVER_LAND_RADIUS_BLOCKS)) {
                     return true;
                 }
             }
@@ -773,16 +800,20 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
                 && cNoise > RIVER_MIN_C_NOISE;
     }
 
-    private static boolean isMushroomIsland(short elevMeters, float cNoise, int blockX, int blockZ) {
+    private static boolean isMushroomIsland(short elevMeters, float cNoise, boolean macroOceanIsolated) {
         if (elevMeters < MUSHROOM_MIN_ELEV_METERS
                 || elevMeters > MUSHROOM_MAX_ELEV_METERS
                 || cNoise <= MUSHROOM_NOISE_THRESHOLD) {
             return false;
         }
-        return isMacroOceanIsolated(blockX, blockZ);
+        return macroOceanIsolated;
     }
 
-    private static boolean isMacroOceanIsolated(int blockX, int blockZ) {
+    /**
+     * Evaluates the coarse-ocean ring for a terrain input. {@code null} means that
+     * the complete neighborhood was unavailable when the terrain was captured.
+     */
+    public static Boolean evaluateMacroOceanIsolation(int blockX, int blockZ) {
         int stride = LocalTerrainProvider.blocksPerCoarsePixel();
         int available = 0;
         int ocean = 0;
@@ -801,11 +832,10 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
                 }
             }
         }
-        if (available == 0) {
-            // No coarse map loaded (e.g. synthetic TestHeightmapSupplier without coarse data).
-            return true;
+        if (available < 8) {
+            return null;
         }
-        return available >= 4 && ocean * 8 >= MUSHROOM_MIN_OCEAN_NEIGHBORS * available;
+        return ocean >= MUSHROOM_MIN_OCEAN_NEIGHBORS;
     }
 
     private static float computeContinentalness(
@@ -883,7 +913,7 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
             if (entry.isRiver() ? !isRiver : entry.isOcean() != isOcean) {
                 continue;
             }
-            if (entry.isBeach() && !isBeach && elevMeters > 60) {
+            if (entry.isBeach() && !isBeach) {
                 continue;
             }
             double score = Math.abs(entry.targetTemp() - targetTemp) * 2.0;
@@ -1081,8 +1111,9 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
                     if (sample == null)
                         continue;
 
+                    boolean coarseCandidate = false;
                     for (int y : ys) {
-                        Holder<Biome> b = classifyAtBlock(
+                        Holder<Biome> conservative = classifyAtBlock(
                                 state,
                                 QuartPos.toBlock(QuartPos.fromBlock(bx)),
                                 QuartPos.toBlock(QuartPos.fromBlock(y)),
@@ -1094,9 +1125,66 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
                                 sample.precip,
                                 true,
                                 false,
+                                false,
                                 false);
-                        if (b != null && predicate.test(b)) {
+                        if (!allowComputeCoarse && conservative != null && predicate.test(conservative)) {
                             long d = (long) dx * dx + (long) dz * dz + (long) (y - ys[0]) * (y - ys[0]);
+                            if (d < bestDist) {
+                                bestDist = d;
+                                bestPos = new BlockPos(bx, y, bz);
+                                bestBiome = conservative;
+                            }
+                            break;
+                        }
+                        Holder<Biome> optimistic = classifyAtBlock(
+                                state,
+                                QuartPos.toBlock(QuartPos.fromBlock(bx)),
+                                QuartPos.toBlock(QuartPos.fromBlock(y)),
+                                QuartPos.toBlock(QuartPos.fromBlock(bz)),
+                                sample.elevMeters,
+                                (short) 1,
+                                0.0f,
+                                sample.tempC,
+                                sample.precip,
+                                true,
+                                sample.elevMeters >= 0 && sample.elevMeters <= COAST_MAX_ELEV_METERS,
+                                sample.elevMeters < 0 && sample.elevMeters >= -RIVER_MAX_DEPTH_METERS,
+                                true);
+                        if ((conservative != null && predicate.test(conservative))
+                                || (optimistic != null && predicate.test(optimistic))) {
+                            coarseCandidate = true;
+                            break;
+                        }
+                    }
+                    if (!allowComputeCoarse || !coarseCandidate) {
+                        continue;
+                    }
+
+                    long detailTileKey = (((long) (bx >> tileShift)) << 32) ^ ((bz >> tileShift) & 0xffffffffL);
+                    HeightmapData detailed = LocalTerrainProvider.getCachedHeightmap(
+                            blockStartZ, blockStartX, blockStartZ + tileSize, blockStartX + tileSize);
+                    if (detailed == null) {
+                        if (!tiles.contains(detailTileKey)) {
+                            if (tiles.size() >= LOCATE_MAX_COARSE_TILES) {
+                                continue;
+                            }
+                            tiles.add(detailTileKey);
+                        }
+                        detailed = LocalTerrainProvider.getInstance().fetchHeightmap(
+                                blockStartZ, blockStartX, blockStartZ + tileSize, blockStartX + tileSize);
+                    }
+                    if (detailed == null || detailed.heightmap == null) {
+                        continue;
+                    }
+                    for (int y : ys) {
+                        Holder<Biome> b = classifyFromHeightmap(
+                                state, detailed, blockStartX, blockStartZ,
+                                QuartPos.toBlock(QuartPos.fromBlock(bx)),
+                                QuartPos.toBlock(QuartPos.fromBlock(y)),
+                                QuartPos.toBlock(QuartPos.fromBlock(bz)));
+                        if (b != null && predicate.test(b)) {
+                            long d = (long) dx * dx + (long) dz * dz
+                                    + (long) (y - ys[0]) * (y - ys[0]);
                             if (d < bestDist) {
                                 bestDist = d;
                                 bestPos = new BlockPos(bx, y, bz);
