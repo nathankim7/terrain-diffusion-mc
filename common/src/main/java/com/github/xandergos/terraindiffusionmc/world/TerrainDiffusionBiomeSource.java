@@ -89,7 +89,7 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
     private static final short MUSHROOM_MIN_ELEV_METERS = 1;
     private static final short MUSHROOM_MAX_ELEV_METERS = 180;
     private static final float MUSHROOM_NOISE_THRESHOLD = 0.20f;
-    private static final int MUSHROOM_MIN_OCEAN_NEIGHBORS = 5;
+    public static final int MUSHROOM_MIN_OCEAN_NEIGHBORS = 5;
 
     private static FastNoiseLite makeFnl(int seed, float freq, int octaves) {
         FastNoiseLite fnl = new FastNoiseLite(seed);

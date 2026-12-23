@@ -232,6 +232,40 @@ public final class LocalTerrainProvider {
     private static final int MAX_COARSE_CACHE_SIZE = 16384;
     private static final Map<Long, CoarseSample> COARSE_CACHE = new ConcurrentHashMap<>();
 
+    private static final class MacroOceanIsolationSnapshot {
+        private final Map<Long, Short> elevations;
+        private final int blocksPerCoarsePixel;
+
+        private MacroOceanIsolationSnapshot(Map<Long, Short> elevations, int blocksPerCoarsePixel) {
+            this.elevations = elevations;
+            this.blocksPerCoarsePixel = blocksPerCoarsePixel;
+        }
+
+        private Boolean evaluate(int blockX, int blockZ) {
+            int centerCi = Math.floorDiv(blockZ, blocksPerCoarsePixel);
+            int centerCj = Math.floorDiv(blockX, blocksPerCoarsePixel);
+            int available = 0;
+            int ocean = 0;
+            for (int dr = -1; dr <= 1; dr++) {
+                for (int dc = -1; dc <= 1; dc++) {
+                    if (dr == 0 && dc == 0) {
+                        continue;
+                    }
+                    Short elevation = elevations.get(coarseCacheKey(centerCi + dr, centerCj + dc));
+                    if (elevation != null) {
+                        available++;
+                        if (elevation < 0) {
+                            ocean++;
+                        }
+                    }
+                }
+            }
+            return available == 8
+                    ? ocean >= TerrainDiffusionBiomeSource.MUSHROOM_MIN_OCEAN_NEIGHBORS
+                    : null;
+        }
+    }
+
     private static volatile TestHeightmapSupplier TEST_HEIGHTMAP_SUPPLIER;
     private static volatile TestCoarseSupplier TEST_COARSE_SUPPLIER;
     private static volatile LocalTerrainProvider INSTANCE;
@@ -473,12 +507,15 @@ public final class LocalTerrainProvider {
                     nativeI0 + nativeH + pad, nativeJ0 + nativeW + pad,
                     withClimate);
             if (withClimate) {
-                provider.warmCoarseCacheForNativeRange(
-                        nativeI0, nativeJ0, nativeI0 + nativeH, nativeJ0 + nativeW);
+                MacroOceanIsolationSnapshot isolationSnapshot = provider.captureMacroOceanIsolationSnapshot(
+                        nativeI0, nativeJ0, nativeI0 + nativeH, nativeJ0 + nativeW, clampedScale);
+                return prepareDetailDataFromNative(
+                        nativeI0, nativeJ0, nativeH, nativeW, clampedScale, pad,
+                        out[0], out[1], withClimate, true, isolationSnapshot);
             }
             return prepareDetailDataFromNative(
                     nativeI0, nativeJ0, nativeH, nativeW, clampedScale, pad,
-                    out[0], out[1], withClimate, true);
+                    out[0], out[1], false, false, null);
         });
     }
 
@@ -491,13 +528,13 @@ public final class LocalTerrainProvider {
             float[] paddedElev, float[] paddedClimate, boolean withMcInputs) {
         return prepareDetailDataFromNative(
                 nativeI0, nativeJ0, nativeH, nativeW, scale, pad,
-                paddedElev, paddedClimate, withMcInputs, false);
+                paddedElev, paddedClimate, withMcInputs, false, null);
     }
 
     private static PreparedDetailData prepareDetailDataFromNative(
             int nativeI0, int nativeJ0, int nativeH, int nativeW, int scale, int pad,
             float[] paddedElev, float[] paddedClimate, boolean withMcInputs,
-            boolean captureMacroOceanIsolation) {
+            boolean captureMacroOceanIsolation, MacroOceanIsolationSnapshot isolationSnapshot) {
         int pH = nativeH + 2 * pad;
         int pW = nativeW + 2 * pad;
         int nPlane = nativeH * nativeW;
@@ -545,7 +582,7 @@ public final class LocalTerrainProvider {
             float[] elevPadded1 = cropFlatFromFlat(paddedElev, pW, pad - 1, pad - 1, nativeH + 2, nativeW + 2);
             HeightmapData data = prepare1x(
                     nativeI0, nativeJ0, nativeH, nativeW, rawElev, elevPadded1, rawClimate,
-                    toFloorShorts(paddedElev), pad, captureMacroOceanIsolation);
+                    toFloorShorts(paddedElev), pad, captureMacroOceanIsolation, isolationSnapshot);
             short[][] hmPadded = new short[nativeH + 2][nativeW + 2];
             for (int r = 0; r < nativeH + 2; r++) {
                 for (int c = 0; c < nativeW + 2; c++) {
@@ -609,7 +646,7 @@ public final class LocalTerrainProvider {
 
                 HeightmapData strip = prepareUpsampled(
                         bi1, bj1, bi2, bj2, scale, i1n, j1n, sNH, sNW, availNativePad, blockBiomePad,
-                        subElev, subClim, captureMacroOceanIsolation);
+                        subElev, subClim, captureMacroOceanIsolation, isolationSnapshot);
                 int stripPlane = strip.width * strip.height;
                 for (int r = r0; r < r1; r++) {
                     int localZ = 1 + (r - r0) * scale;
@@ -742,9 +779,10 @@ public final class LocalTerrainProvider {
      * inference thread (already resident in {@code MemoryTileStore} after
      * {@code pipeline.get(..., true)}).
      */
-    private void warmCoarseCacheForNativeRange(int i1, int j1, int i2, int j2) {
+    private MacroOceanIsolationSnapshot captureMacroOceanIsolationSnapshot(
+            int i1, int j1, int i2, int j2, int scale) {
         if (pipeline == null) {
-            return;
+            return null;
         }
         int s = 32 * WorldPipelineModelConfig.latentCompression();
         int ci0 = Math.floorDiv(i1, s) - 1;
@@ -754,7 +792,24 @@ public final class LocalTerrainProvider {
         if (pipeline.isCoarseRangeCached(ci0, cj0, ci1, cj1)) {
             FloatTensor slice = pipeline.getCoarseSlice(ci0, cj0, ci1, cj1);
             populateCoarseCache(slice, ci0, cj0, ci1, cj1);
+            Map<Long, Short> elevations = new java.util.HashMap<>();
+            int h = ci1 - ci0;
+            int w = cj1 - cj0;
+            int plane = h * w;
+            if (slice != null && slice.data.length >= 7 * plane) {
+                for (int r = 0; r < h; r++) {
+                    for (int c = 0; c < w; c++) {
+                        CoarseSample sample = coarseSampleFromSlice(slice, r * w + c, plane);
+                        if (sample != null) {
+                            elevations.put(
+                                    coarseCacheKey(ci0 + r, cj0 + c), sample.elevMeters);
+                        }
+                    }
+                }
+            }
+            return new MacroOceanIsolationSnapshot(elevations, s * scale);
         }
+        return null;
     }
 
     /**
@@ -854,18 +909,26 @@ public final class LocalTerrainProvider {
         for (int r = 0; r < h; r++) {
             for (int c = 0; c < w; c++) {
                 int px = r * w + c;
-                float weight = slice.data[6 * plane + px];
-                if (weight <= 1e-6f) {
-                    continue;
+                CoarseSample sample = coarseSampleFromSlice(slice, px, plane);
+                if (sample != null) {
+                    putCoarseCache(coarseCacheKey(ci0 + r, cj0 + c), sample);
                 }
-                float elevSqrt = slice.data[px] / weight;
-                float elevRaw = Math.signum(elevSqrt) * elevSqrt * elevSqrt;
-                short elevMeters = (short) Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, Math.round(elevRaw)));
-                float tempC = slice.data[2 * plane + px] / weight;
-                float precip = Math.max(0f, slice.data[4 * plane + px] / weight);
-                putCoarseCache(coarseCacheKey(ci0 + r, cj0 + c), new CoarseSample(elevMeters, tempC, precip));
             }
         }
+    }
+
+    private static CoarseSample coarseSampleFromSlice(FloatTensor slice, int pixel, int plane) {
+        float weight = slice.data[6 * plane + pixel];
+        if (weight <= 1e-6f) {
+            return null;
+        }
+        float elevSqrt = slice.data[pixel] / weight;
+        float elevRaw = Math.signum(elevSqrt) * elevSqrt * elevSqrt;
+        short elevMeters = (short) Math.max(
+                Short.MIN_VALUE, Math.min(Short.MAX_VALUE, Math.round(elevRaw)));
+        float tempC = slice.data[2 * plane + pixel] / weight;
+        float precip = Math.max(0f, slice.data[4 * plane + pixel] / weight);
+        return new CoarseSample(elevMeters, tempC, precip);
     }
 
     /**
@@ -956,9 +1019,10 @@ public final class LocalTerrainProvider {
         float[] elevBiomePaddedFlat = pipeline.get(i1 - pad, j1 - pad, i2 + pad, j2 + pad, false)[0];
         float[] elevPadded = cropFlatFromFlat(elevBiomePaddedFlat, W + 2 * pad, pad - 1, pad - 1, H + 2, W + 2);
         float[][] out = pipeline.get(i1, j1, i2, j2, true);
-        warmCoarseCacheForNativeRange(i1, j1, i2, j2);
+        MacroOceanIsolationSnapshot isolationSnapshot = captureMacroOceanIsolationSnapshot(
+                i1, j1, i2, j2, 1);
         return prepare1x(i1, j1, H, W, out[0], elevPadded, out[1],
-                toFloorShorts(elevBiomePaddedFlat), pad, true);
+                toFloorShorts(elevBiomePaddedFlat), pad, true, isolationSnapshot);
     }
 
     static HeightmapData prepare1x(int i1, int j1, int H, int W,
@@ -970,16 +1034,17 @@ public final class LocalTerrainProvider {
                                    float[] elevFlat, float[] elevPadded, float[] climate,
                                    short[] elevBiomePadded, int elevBiomePad) {
         return prepare1x(i1, j1, H, W, elevFlat, elevPadded, climate,
-                elevBiomePadded, elevBiomePad, false);
+                elevBiomePadded, elevBiomePad, false, null);
     }
 
     static HeightmapData prepare1x(int i1, int j1, int H, int W,
                                    float[] elevFlat, float[] elevPadded, float[] climate,
                                    short[] elevBiomePadded, int elevBiomePad,
-                                   boolean captureMacroOceanIsolation) {
+                                   boolean captureMacroOceanIsolation,
+                                   MacroOceanIsolationSnapshot isolationSnapshot) {
         short[] biomeFlat = BiomeClassifier.classify(elevFlat, climate, i1, j1, elevPadded, H, W, NATIVE_RESOLUTION);
         return buildHeightmapData(i1, j1, elevFlat, biomeFlat, climate,
-                elevBiomePadded, elevBiomePad, H, W, captureMacroOceanIsolation);
+                elevBiomePadded, elevBiomePad, H, W, captureMacroOceanIsolation, isolationSnapshot);
     }
 
     // =========================================================================
@@ -1001,9 +1066,10 @@ public final class LocalTerrainProvider {
         int nH = i2p - i1p, nW = j2p - j1p;
 
         float[][] out = pipeline.get(i1p, j1p, i2p, j2p, true);
-        warmCoarseCacheForNativeRange(i1n, j1n, i2n, j2n);
+        MacroOceanIsolationSnapshot isolationSnapshot = captureMacroOceanIsolationSnapshot(
+                i1n, j1n, i2n, j2n, scale);
         return prepareUpsampled(i1, j1, i2, j2, scale, i1n, j1n, nH, nW,
-                nativePad, pad, out[0], out[1], true);
+                nativePad, pad, out[0], out[1], true, isolationSnapshot);
     }
 
     static HeightmapData prepareUpsampled(int i1, int j1, int i2, int j2, int scale,
@@ -1017,14 +1083,15 @@ public final class LocalTerrainProvider {
                                           int nativePad, int blockBiomePad,
                                           float[] elevNativeFlat, float[] climateNativeFlat) {
         return prepareUpsampled(i1, j1, i2, j2, scale, i1n, j1n, nH, nW,
-                nativePad, blockBiomePad, elevNativeFlat, climateNativeFlat, false);
+                nativePad, blockBiomePad, elevNativeFlat, climateNativeFlat, false, null);
     }
 
     static HeightmapData prepareUpsampled(int i1, int j1, int i2, int j2, int scale,
                                           int i1n, int j1n, int nH, int nW,
                                           int nativePad, int blockBiomePad,
                                           float[] elevNativeFlat, float[] climateNativeFlat,
-                                          boolean captureMacroOceanIsolation) {
+                                          boolean captureMacroOceanIsolation,
+                                          MacroOceanIsolationSnapshot isolationSnapshot) {
         int H = i2 - i1, W = j2 - j1;
         float pixelSizeM = NATIVE_RESOLUTION / scale;
 
@@ -1070,7 +1137,7 @@ public final class LocalTerrainProvider {
 
         short[] biomeFlat = BiomeClassifier.classify(elevSmooth, climate, i1, j1, elevPadded, H, W, pixelSizeM);
         return buildHeightmapData(i1, j1, elevOut, biomeFlat, climate,
-                elevBiomePadded, blockBiomePad, H, W, captureMacroOceanIsolation);
+                elevBiomePadded, blockBiomePad, H, W, captureMacroOceanIsolation, isolationSnapshot);
     }
 
     // =========================================================================
@@ -1179,7 +1246,7 @@ public final class LocalTerrainProvider {
     private static HeightmapData buildHeightmapData(int i1, int j1,
             float[] elevFlat, short[] biomeFlat, float[] climate,
             short[] elevPadded, int elevPad, int H, int W,
-            boolean captureMacroOceanIsolation) {
+            boolean captureMacroOceanIsolation, MacroOceanIsolationSnapshot isolationSnapshot) {
         short[][] heightmap = new short[H][W];
         short[][] biomeIds = new short[H][W];
         for (int r = 0; r < H; r++)
@@ -1200,8 +1267,8 @@ public final class LocalTerrainProvider {
                     long cellKey = coarseCacheKey(
                             Math.floorDiv(blockZ, coarseStride), Math.floorDiv(blockX, coarseStride));
                     macroOceanIsolated[r * W + c] = isolationByCell.computeIfAbsent(cellKey,
-                            key -> Boolean.TRUE.equals(TerrainDiffusionBiomeSource.evaluateMacroOceanIsolation(
-                                    blockX, blockZ)));
+                            key -> isolationSnapshot != null
+                                    && Boolean.TRUE.equals(isolationSnapshot.evaluate(blockX, blockZ)));
                 }
             }
         }
