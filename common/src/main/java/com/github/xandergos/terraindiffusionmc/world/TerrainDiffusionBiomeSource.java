@@ -1153,6 +1153,23 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
                         if ((conservative != null && predicate.test(conservative))
                                 || (optimistic != null && predicate.test(optimistic))) {
                             coarseCandidate = true;
+                        } else if (sample.elevMeters >= 0 && sample.elevMeters <= COAST_MAX_ELEV_METERS) {
+                            for (float coastSlope : new float[] { 0.0f, 0.3f }) {
+                                Holder<Biome> coast = classifyAtBlock(
+                                        state,
+                                        QuartPos.toBlock(QuartPos.fromBlock(bx)),
+                                        QuartPos.toBlock(QuartPos.fromBlock(y)),
+                                        QuartPos.toBlock(QuartPos.fromBlock(bz)),
+                                        sample.elevMeters, (short) 1, coastSlope,
+                                        sample.tempC, sample.precip, true,
+                                        true, false, false);
+                                if (coast != null && predicate.test(coast)) {
+                                    coarseCandidate = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if (coarseCandidate) {
                             break;
                         }
                     }

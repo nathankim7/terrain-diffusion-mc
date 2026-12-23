@@ -169,11 +169,11 @@ class PreparedDetailDataTest {
         int scale = 2;
         int i1 = 0, j1 = 0, H = 4, W = 4;
         int blockBiomePad = LocalTerrainProvider.BIOME_ELEV_PAD;
-        int nativePad = 10;
-        int i1n = Math.floorDiv(i1, scale) - nativePad;
-        int j1n = Math.floorDiv(j1, scale) - nativePad;
-        int nH = -Math.floorDiv(-(i1 + H), scale) + nativePad - i1n;
-        int nW = -Math.floorDiv(-(j1 + W), scale) + nativePad - j1n;
+        int nativePad = Math.max(2, -Math.floorDiv(-blockBiomePad, scale) + 2);
+        int i1n = Math.floorDiv(i1, scale);
+        int j1n = Math.floorDiv(j1, scale);
+        int nH = -Math.floorDiv(-(i1 + H), scale) + 2 * nativePad - i1n;
+        int nW = -Math.floorDiv(-(j1 + W), scale) + 2 * nativePad - j1n;
         int nativePlane = nH * nW;
         float[] elev = new float[nativePlane];
         float[] climate = new float[4 * nativePlane];
@@ -186,12 +186,17 @@ class PreparedDetailDataTest {
             }
         }
 
+        HeightmapData unpadded = LocalTerrainProvider.prepareUpsampled(
+                i1, j1, i1 + H, j1 + W, scale, i1n, j1n, nH, nW,
+                nativePad, 0, elev, climate);
         HeightmapData padded = LocalTerrainProvider.prepareUpsampled(
                 i1, j1, i1 + H, j1 + W, scale, i1n, j1n, nH, nW,
                 nativePad, blockBiomePad, elev, climate);
 
         assertEquals((H + 2 * blockBiomePad) * (W + 2 * blockBiomePad), padded.elevPadded.length);
         for (int r = 0; r < H; r++) {
+            assertArrayEquals(unpadded.heightmap[r], padded.heightmap[r],
+                    "Biome padding must not change the final center height");
             for (int c = 0; c < W; c++) {
                 assertEquals(
                         padded.heightmap[r][c],

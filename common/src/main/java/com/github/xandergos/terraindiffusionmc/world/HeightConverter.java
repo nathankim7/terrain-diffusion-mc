@@ -21,9 +21,8 @@ public class HeightConverter {
         if (meters >= 0) {
             baseY = Math.round(meters / resolution);
         } else {
-            // Drop cleanly away from sea level without the +10 flattening offset while keeping
-            // -10,000 m well above bedrock (-10000 -> baseY=-101 -> Y=-38).
-            baseY = (int) (-Math.sqrt(Math.abs(meters))) - 1;
+            // Keep the ocean floor above the bedrock transition, which ends at Y=-55.
+            baseY = Math.max(-54 - SEA_LEVEL, (int) (-Math.sqrt(Math.abs(meters))) - 1);
         }
 
         return baseY + SEA_LEVEL;

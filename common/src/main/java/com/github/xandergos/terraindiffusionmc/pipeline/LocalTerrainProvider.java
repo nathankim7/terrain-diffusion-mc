@@ -44,7 +44,8 @@ public final class LocalTerrainProvider {
         return fnl;
     }
 
-    public static final int BIOME_ELEV_PAD = 16;
+    // Covers the 12-block coast search plus the 16-block land-enclosure search.
+    public static final int BIOME_ELEV_PAD = 28;
 
     public static final class HeightmapData {
         public final short[][] heightmap;
@@ -1112,12 +1113,18 @@ public final class LocalTerrainProvider {
             }
         boolean[] macroOceanIsolated = null;
         if (captureMacroOceanIsolation) {
+            int coarseStride = blocksPerCoarsePixel();
+            Map<Long, Boolean> isolationByCell = new java.util.HashMap<>();
             macroOceanIsolated = new boolean[H * W];
             for (int r = 0; r < H; r++) {
                 for (int c = 0; c < W; c++) {
-                    Boolean isolated = TerrainDiffusionBiomeSource.evaluateMacroOceanIsolation(
-                            j1 + c, i1 + r);
-                    macroOceanIsolated[r * W + c] = Boolean.TRUE.equals(isolated);
+                    int blockX = j1 + c;
+                    int blockZ = i1 + r;
+                    long cellKey = coarseCacheKey(
+                            Math.floorDiv(blockZ, coarseStride), Math.floorDiv(blockX, coarseStride));
+                    macroOceanIsolated[r * W + c] = isolationByCell.computeIfAbsent(cellKey,
+                            key -> Boolean.TRUE.equals(TerrainDiffusionBiomeSource.evaluateMacroOceanIsolation(
+                                    blockX, blockZ)));
                 }
             }
         }
