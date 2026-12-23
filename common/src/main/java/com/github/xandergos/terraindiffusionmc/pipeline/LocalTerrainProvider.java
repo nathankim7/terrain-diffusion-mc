@@ -56,6 +56,8 @@ public final class LocalTerrainProvider {
         public final short[] elevPadded;
         public final int elevPad;
         public final boolean[] macroOceanIsolated;
+        private final byte[] nearOceanCache;
+        private final byte[] riverEnclosedCache;
 
         public HeightmapData(short[][] heightmap, short[][] biomeIds, int width, int height) {
             this(heightmap, biomeIds, width, height, null, null, 0);
@@ -80,6 +82,8 @@ public final class LocalTerrainProvider {
             this.elevPadded = elevPadded;
             this.elevPad = elevPad;
             this.macroOceanIsolated = macroOceanIsolated;
+            this.nearOceanCache = new byte[width * height];
+            this.riverEnclosedCache = new byte[width * height];
         }
 
         /**
@@ -108,6 +112,79 @@ public final class LocalTerrainProvider {
             int x = Math.max(0, Math.min(width - 1, localX));
             int z = Math.max(0, Math.min(height - 1, localZ));
             return macroOceanIsolated[z * width + x];
+        }
+
+        public boolean isNearOcean(int localX, int localZ) {
+            int x = Math.max(0, Math.min(width - 1, localX));
+            int z = Math.max(0, Math.min(height - 1, localZ));
+            int idx = z * width + x;
+            byte cached = nearOceanCache[idx];
+            if (cached != 0) {
+                return cached == 2;
+            }
+            short elevation = heightmap[z][x];
+            boolean value = elevation >= 0
+                    && elevation <= TerrainDiffusionBiomeSource.COAST_MAX_ELEV_METERS
+                    && hasOceanWithin(x, z, TerrainDiffusionBiomeSource.COAST_RADIUS_BLOCKS);
+            nearOceanCache[idx] = (byte) (value ? 2 : 1);
+            return value;
+        }
+
+        public boolean isRiverEnclosed(int localX, int localZ) {
+            int x = Math.max(0, Math.min(width - 1, localX));
+            int z = Math.max(0, Math.min(height - 1, localZ));
+            int idx = z * width + x;
+            byte cached = riverEnclosedCache[idx];
+            if (cached != 0) {
+                return cached == 2;
+            }
+            short elevation = heightmap[z][x];
+            boolean value = elevation < 0
+                    && elevation >= -TerrainDiffusionBiomeSource.RIVER_MAX_DEPTH_METERS
+                    && isEnclosedByLand(x, z, TerrainDiffusionBiomeSource.RIVER_LAND_RADIUS_BLOCKS);
+            riverEnclosedCache[idx] = (byte) (value ? 2 : 1);
+            return value;
+        }
+
+        private boolean hasOceanWithin(int localX, int localZ, int radius) {
+            int r2 = radius * radius;
+            for (int dz = -radius; dz <= radius; dz++) {
+                for (int dx = -radius; dx <= radius; dx++) {
+                    if ((dx == 0 && dz == 0) || dx * dx + dz * dz > r2) {
+                        continue;
+                    }
+                    int waterX = localX + dx;
+                    int waterZ = localZ + dz;
+                    if (elevAtOffset(localX, localZ, dx, dz) < 0
+                            && !isEnclosedByLand(
+                                    waterX, waterZ, TerrainDiffusionBiomeSource.RIVER_LAND_RADIUS_BLOCKS)) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        private boolean isEnclosedByLand(int localX, int localZ, int radius) {
+            int[][] axes = { { 1, 0 }, { 0, 1 }, { 1, 1 }, { 1, -1 } };
+            int diagRadius = Math.max(1, (int) Math.round(radius / Math.sqrt(2.0)));
+            for (int[] axis : axes) {
+                int maxStep = axis[0] != 0 && axis[1] != 0 ? diagRadius : radius;
+                if (hasLandAlongRay(localX, localZ, axis[0], axis[1], maxStep)
+                        && hasLandAlongRay(localX, localZ, -axis[0], -axis[1], maxStep)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private boolean hasLandAlongRay(int localX, int localZ, int stepX, int stepZ, int maxStep) {
+            for (int d = 1; d <= maxStep; d++) {
+                if (elevAtOffset(localX, localZ, stepX * d, stepZ * d) >= 0) {
+                    return true;
+                }
+            }
+            return false;
         }
     }
 
@@ -486,8 +563,8 @@ public final class LocalTerrainProvider {
                             hmPadded, nativeW + 2, nativeH + 2, c + 1, r + 1, NATIVE_RESOLUTION);
                     mcTempC[idx] = rawClimate[idx];
                     mcPrecip[idx] = Math.max(0f, rawClimate[2 * nPlane + idx]);
-                    mcNearOcean[idx] = TerrainDiffusionBiomeSource.isNearOcean(data, c, r, elev);
-                    mcRiverEnclosed[idx] = TerrainDiffusionBiomeSource.isRiverEnclosed(data, c, r, elev);
+                    mcNearOcean[idx] = data.isNearOcean(c, r);
+                    mcRiverEnclosed[idx] = data.isRiverEnclosed(c, r);
                     mcMacroOceanIsolated[idx] = data.isMacroOceanIsolated(c, r);
                 }
             }
@@ -547,8 +624,8 @@ public final class LocalTerrainProvider {
                                 strip.heightmap, strip.width, strip.height, localX, localZ, pixelSizeM);
                         mcTempC[idx] = strip.climate[sIdx];
                         mcPrecip[idx] = Math.max(0f, strip.climate[2 * stripPlane + sIdx]);
-                        mcNearOcean[idx] = TerrainDiffusionBiomeSource.isNearOcean(strip, localX, localZ, elev);
-                        mcRiverEnclosed[idx] = TerrainDiffusionBiomeSource.isRiverEnclosed(strip, localX, localZ, elev);
+                        mcNearOcean[idx] = strip.isNearOcean(localX, localZ);
+                        mcRiverEnclosed[idx] = strip.isRiverEnclosed(localX, localZ);
                         mcMacroOceanIsolated[idx] = strip.isMacroOceanIsolated(localX, localZ);
                     }
                 }

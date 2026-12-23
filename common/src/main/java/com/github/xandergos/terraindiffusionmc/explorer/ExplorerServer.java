@@ -1180,12 +1180,14 @@ public final class ExplorerServer {
                 elevMetersF[px] = elevReal;
                 tdTemp[px] = tempC;
                 tdPrecip[px] = precip;
+                boolean macroOceanIsolated = Boolean.TRUE.equals(
+                        TerrainDiffusionBiomeSource.evaluateMacroOceanIsolation(blockX, blockZ));
 
                 BiomeClimateSample sample = yOverride != null
                         ? bs.sampleBiomeAndClimate(blockX, yOverride, blockZ, elevShort, (short) 1, 0f, tempC, precip,
-                                true)
+                                true, false, false, macroOceanIsolated)
                         : bs.sampleSurfaceBiomeAndClimate(blockX, blockZ, elevShort, (short) 1, 0f, tempC, precip,
-                                true);
+                                true, false, false, macroOceanIsolated);
 
                 String id = sample.biomeId().toString();
                 Integer bi = paletteMap.get(id);

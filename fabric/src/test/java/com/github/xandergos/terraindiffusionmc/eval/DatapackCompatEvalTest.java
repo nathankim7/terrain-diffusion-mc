@@ -299,15 +299,17 @@ public class DatapackCompatEvalTest {
             LocalTerrainProvider.setTestHeightmapSupplier((i1, j1, i2, j2) -> {
                 int h = i2 - i1;
                 int w = j2 - j1;
+                int pad = LocalTerrainProvider.BIOME_ELEV_PAD;
                 short[][] hm = new short[h][w];
                 short[][] bm = new short[h][w];
                 float[] clim = new float[5 * h * w];
+                short[] padded = new short[(h + 2 * pad) * (w + 2 * pad)];
                 int plane = h * w;
                 for (int r = 0; r < h; r++) {
                     for (int c = 0; c < w; c++) {
                         int x = j1 + c;
                         int mod = Math.floorMod(x, 64);
-                        hm[r][c] = (mod < 16) ? (short) -20 : (short) 50;
+                        hm[r][c] = (mod < 16) ? (short) -20 : (short) 10;
                         bm[r][c] = (mod < 16) ? (short) 44 : (short) 1;
                         int idx = r * w + c;
                         clim[idx] = 14.0f;
@@ -317,7 +319,14 @@ public class DatapackCompatEvalTest {
                         clim[4 * plane + idx] = -0.006f;
                     }
                 }
-                return new HeightmapData(hm, bm, w, h, clim);
+                int paddedW = w + 2 * pad;
+                for (int r = 0; r < h + 2 * pad; r++) {
+                    for (int c = 0; c < paddedW; c++) {
+                        int x = j1 + c - pad;
+                        padded[r * paddedW + c] = (Math.floorMod(x, 64) < 16) ? (short) -20 : (short) 10;
+                    }
+                }
+                return new HeightmapData(hm, bm, w, h, clim, padded, pad);
             });
             int channelRivers = 0;
             for (int z = -2048; z <= 2048; z += 16) {
@@ -418,6 +427,41 @@ public class DatapackCompatEvalTest {
                 }
             }
             assertTrue(stonyShoreSeen > 0, "Steep coastal cliff next to water should still emit stony_shore");
+
+            // 7. The one-pixel slope halo at a tile edge must see the cliff across the boundary.
+            LocalTerrainProvider.setTestHeightmapSupplier((i1, j1, i2, j2) -> {
+                int h = i2 - i1;
+                int w = j2 - j1;
+                int pad = LocalTerrainProvider.BIOME_ELEV_PAD;
+                short[][] hm = new short[h][w];
+                short[][] bm = new short[h][w];
+                float[] clim = new float[5 * h * w];
+                short[] padded = new short[(h + 2 * pad) * (w + 2 * pad)];
+                int plane = h * w;
+                for (int r = 0; r < h; r++) {
+                    for (int c = 0; c < w; c++) {
+                        hm[r][c] = 20;
+                        bm[r][c] = 1;
+                        int idx = r * w + c;
+                        clim[idx] = 14.0f;
+                        clim[2 * plane + idx] = 900.0f;
+                    }
+                }
+                int paddedW = w + 2 * pad;
+                Arrays.fill(padded, (short) 20);
+                for (int r = 0; r < h + 2 * pad; r++) {
+                    for (int c = 0; c < paddedW; c++) {
+                        if (j1 + c - pad < 0) {
+                            padded[r * paddedW + c] = -100;
+                        }
+                    }
+                }
+                return new HeightmapData(hm, bm, w, h, clim, padded, pad);
+            });
+            Holder<Biome> edgeCliff = source.getNoiseBiome(
+                    QuartPos.fromBlock(0), QuartPos.fromBlock(64), QuartPos.fromBlock(0), sampler);
+            assertTrue(edgeCliff.is(Biomes.STONY_SHORE),
+                    "A cliff across the tile boundary must retain its steep slope at the edge");
         } finally {
             if (loaded != null) {
                 loaded.resourceManager.close();
@@ -644,17 +688,14 @@ public class DatapackCompatEvalTest {
             assertNotNull(foundPlains, "Already-cached spawn tile should satisfy horizontal locate");
             assertEquals(0, highResFetches.get());
 
-            // 3. /locate biome uses coarse sampling to bound exact high-resolution
-            // verification when tiles aren't cached.
+            // 3. /locate biome uses a nonblocking coarse fallback when tiles aren't cached.
             var foundDesert = source.findClosestBiome3d(
                     new BlockPos(0, 80, 0), 8192, 512, 64, h -> h.is(Biomes.DESERT),
                     Climate.empty(), null);
             assertNotNull(foundDesert,
-                    "Coarse locate should find desert after bounded exact verification");
-            assertTrue(highResFetches.get() > 0,
-                    "Interactive /locate should verify a coarse locality candidate with detailed terrain");
-            assertTrue(highResFetches.get() <= Integer.getInteger("terraindiffusion.locateMaxCoarseTiles", 9),
-                    "Interactive /locate must bound detailed terrain verification");
+                    "Coarse locate should find desert without detailed terrain inference");
+            assertEquals(0, highResFetches.get(),
+                    "Interactive /locate must not trigger uncached high-resolution terrain inference");
             assertTrue(uncachedCoarseComputes.get() > 0,
                     "Interactive 3D biome locate should sample coarse tiles when searching beyond pre-warmed area");
 
