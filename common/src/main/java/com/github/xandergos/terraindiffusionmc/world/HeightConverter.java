@@ -4,6 +4,8 @@ import com.github.xandergos.terraindiffusionmc.pipeline.WorldPipelineModelConfig
 
 public class HeightConverter {
     private static final int SEA_LEVEL = 63;
+    // Keeps the ocean floor above the bedrock transition, which ends at Y = -55.
+    private static final int MIN_OCEAN_FLOOR_Y = -54;
     private static final short MAX_PIPELINE_METERS = 10_000;
 
     private static float getResolutionForScale(int configuredScale) {
@@ -21,8 +23,7 @@ public class HeightConverter {
         if (meters >= 0) {
             baseY = Math.round(meters / resolution);
         } else {
-            // Keep the ocean floor above the bedrock transition, which ends at Y=-55.
-            baseY = Math.max(-54 - SEA_LEVEL, (int) (-Math.sqrt(Math.abs(meters))) - 1);
+            baseY = Math.max(MIN_OCEAN_FLOOR_Y - SEA_LEVEL, (int) (-Math.sqrt(Math.abs(meters))) - 1);
         }
 
         return baseY + SEA_LEVEL;

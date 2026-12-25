@@ -147,7 +147,7 @@ class PreparedDetailDataTest {
                     int rIdx = lz * ref.width + lx;
                     assertEquals(ref.heightmap[lz][lx], prep.mcElevMeters[idx], "scale=" + scale + " elev at " + r + "," + c);
                     assertEquals(ref.biomeIds[lz][lx], prep.mcBaseBiomeIds[idx], "scale=" + scale + " biome at " + r + "," + c);
-                    float refSlope = TerrainDiffusionBiomeSource.computeLocalSlope(
+                    float refSlope = BiomeNeighborhood.computeLocalSlope(
                             ref.heightmap, ref.width, ref.height, lx, lz, pixelSizeM);
                     assertEquals(refSlope, prep.mcSlope[idx], 1e-5f, "scale=" + scale + " slope at " + r + "," + c);
                     assertEquals(ref.climate[rIdx], prep.mcTempC[idx], 1e-5f);
