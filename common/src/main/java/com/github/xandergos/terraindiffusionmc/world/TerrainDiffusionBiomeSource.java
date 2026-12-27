@@ -482,7 +482,7 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
         int centerCj = Math.floorDiv(blockX, stride);
         return BiomeNeighborhood.isMacroOceanIsolated(centerCi, centerCj, (ci, cj) -> {
             CoarseSample sample = LocalTerrainProvider.getCachedCoarseSample(cj * stride, ci * stride);
-            return sample != null ? sample.elevMeters : null;
+            return sample != null ? sample.elevMeters() : null;
         });
     }
 
@@ -929,8 +929,8 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
                 Boolean.TRUE.equals(evaluateMacroOceanIsolation(bx, bz)));
         tryMatchVerticalColumn(best, ys, bx, bz, dx, dz, predicate,
                 y -> sampleAtBlock(state, snappedX, snapToQuartBlock(y), snappedZ,
-                        sample.elevMeters, BiomeClassifier.PLAINS, 0.0f,
-                        sample.tempC, sample.precip, true, context).biome());
+                        sample.elevMeters(), BiomeClassifier.PLAINS, 0.0f,
+                        sample.tempC(), sample.precip(), true, context).biome());
     }
 
     private static void tryMatchVerticalColumn(

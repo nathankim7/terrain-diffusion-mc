@@ -70,19 +70,10 @@ public final class LocalTerrainProvider {
      * Tile heightmap and biome data produced for worldgen or synthetic test
      * suppliers.
      *
-     * <p>
-     * The {@code nearOceanCache} and {@code riverEnclosedCache} arrays lazily
-     * memoize
-     * X/Z-only neighborhood checks across vertical biome queries using single-byte
-     * tristate
-     * entries (pure and idempotent, so unsynchronized concurrent writes can only
-     * duplicate work).
+     * <p>The {@code nearOcean} and {@code riverEnclosed} arrays are precomputed
+     * once when the tile is prepared and then reused across vertical biome queries.
      */
     public static final class HeightmapData implements BiomeNeighborhood.ElevationGrid {
-        private static final byte FLAG_UNCOMPUTED = 0;
-        private static final byte FLAG_FALSE = 1;
-        private static final byte FLAG_TRUE = 2;
-
         // The core object of this class. Stores a 2D grid of elevation values in
         // signed-sqrt form. Consumed mainly by Minecraft-facing and visualization code.
         public final short[][] heightmap;
@@ -102,8 +93,8 @@ public final class LocalTerrainProvider {
         // Cache arrays for expensive calculations involving point-radius regions.
         // All use the same 1D format as `elevPadded`.
         public final boolean[] macroOceanIsolated;
-        private final byte[] nearOceanCache;
-        private final byte[] riverEnclosedCache;
+        private final boolean[] nearOcean;
+        private final boolean[] riverEnclosed;
 
         public HeightmapData(short[][] heightmap, short[][] biomeIds, int width, int height) {
             this(heightmap, biomeIds, width, height, null, null, 0, null);
@@ -128,8 +119,10 @@ public final class LocalTerrainProvider {
             this.elevPadded = elevPadded;
             this.elevPad = elevPad;
             this.macroOceanIsolated = macroOceanIsolated;
-            this.nearOceanCache = new byte[width * height];
-            this.riverEnclosedCache = new byte[width * height];
+            BiomeNeighborhood.NeighborhoodMasks masks =
+                    BiomeNeighborhood.computeNeighborhoodMasks(this, width, height);
+            this.nearOcean = masks.nearOcean();
+            this.riverEnclosed = masks.riverEnclosed();
         }
 
         /**
@@ -174,13 +167,7 @@ public final class LocalTerrainProvider {
             int x = TerrainTilePreparer.clamp(localX, 0, width - 1);
             int z = TerrainTilePreparer.clamp(localZ, 0, height - 1);
             int idx = z * width + x;
-            byte cached = nearOceanCache[idx];
-            if (cached != FLAG_UNCOMPUTED) {
-                return cached == FLAG_TRUE;
-            }
-            boolean value = BiomeNeighborhood.isNearOcean(this, heightmap[z][x], x, z);
-            nearOceanCache[idx] = value ? FLAG_TRUE : FLAG_FALSE;
-            return value;
+            return nearOcean[idx];
         }
 
         /**
@@ -191,26 +178,11 @@ public final class LocalTerrainProvider {
             int x = TerrainTilePreparer.clamp(localX, 0, width - 1);
             int z = TerrainTilePreparer.clamp(localZ, 0, height - 1);
             int idx = z * width + x;
-            byte cached = riverEnclosedCache[idx];
-            if (cached != FLAG_UNCOMPUTED) {
-                return cached == FLAG_TRUE;
-            }
-            boolean value = BiomeNeighborhood.isRiverEnclosed(this, heightmap[z][x], x, z);
-            riverEnclosedCache[idx] = value ? FLAG_TRUE : FLAG_FALSE;
-            return value;
+            return riverEnclosed[idx];
         }
     }
 
-    public static final class CoarseSample {
-        public final short elevMeters;
-        public final float tempC;
-        public final float precip;
-
-        public CoarseSample(short elevMeters, float tempC, float precip) {
-            this.elevMeters = elevMeters;
-            this.tempC = tempC;
-            this.precip = precip;
-        }
+    public record CoarseSample(short elevMeters, float tempC, float precip) {
     }
 
     /**
@@ -586,52 +558,105 @@ public final class LocalTerrainProvider {
         int cj = Math.floorDiv(blockX, stride);
         long key = BiomeNeighborhood.coarseCellKey(ci, cj);
 
-        CoarseSample resolved = lookupCachedOrTestCoarse(ci, cj, key, allowCompute);
-        if (resolved != null || TEST_COARSE_SUPPLIER != null) {
+        TestCoarseSupplier testSupplier = TEST_COARSE_SUPPLIER;
+        if (testSupplier != null) {
+            CoarseSample resolved = lookupTestCoarse(ci, cj, key, allowCompute, testSupplier);
+            if (allowCompute && resolved != null) {
+                populateTestCoarseRing(ci, cj, testSupplier);
+                resolved = COARSE_CACHE.get(key);
+            }
             return resolved;
         }
 
+        CoarseSample resolved = lookupCachedCoarse(key);
+        if (!allowCompute || isCoarseRingCached(ci, cj)) {
+            return resolved;
+        }
         LocalTerrainProvider provider = INSTANCE;
         if (provider == null || provider.pipeline == null) {
-            return null;
-        }
-        if (!allowCompute && !provider.pipeline.isCoarseRangeCached(ci, cj, ci + 1, cj + 1)) {
-            return null;
+            return resolved;
         }
 
         try {
             return submitToInferenceThread(() -> {
-                CoarseSample existing = COARSE_CACHE.get(key);
-                if (existing != null) {
-                    return existing;
+                if (isCoarseRingCached(ci, cj)) {
+                    return COARSE_CACHE.get(key);
                 }
-                if (!allowCompute) {
-                    return null;
-                }
-                FloatTensor slice = provider.pipeline.getCoarseSlice(ci, cj, ci + 1, cj + 1);
-                populateCoarseCache(slice, ci, cj, ci + 1, cj + 1);
+                reserveCoarseCacheCapacity(3 * 3);
+                FloatTensor slice = provider.pipeline.getCoarseSlice(
+                        ci - 1, cj - 1, ci + 2, cj + 2);
+                populateCoarseCache(slice, ci - 1, cj - 1, ci + 2, cj + 2);
                 return COARSE_CACHE.get(key);
             });
         } catch (Exception e) {
             LOG.warn("Coarse biome sample failed at coarse ({}, {}): {}", ci, cj, e.getMessage());
-            return null;
+            return resolved;
         }
     }
 
     private static CoarseSample lookupCachedOrTestCoarse(int ci, int cj, long key, boolean allowCompute) {
-        CoarseSample cached = COARSE_CACHE.get(key);
+        CoarseSample cached = lookupCachedCoarse(key);
         if (cached != null) {
             return cached;
         }
         TestCoarseSupplier testCoarse = TEST_COARSE_SUPPLIER;
         if (testCoarse != null) {
-            CoarseSample sample = testCoarse.sampleCoarse(ci, cj, allowCompute);
-            if (sample != null) {
-                putCoarseCache(key, sample);
-            }
-            return sample;
+            return lookupTestCoarse(ci, cj, key, allowCompute, testCoarse);
         }
         return null;
+    }
+
+    private static CoarseSample lookupCachedCoarse(long key) {
+        return COARSE_CACHE.get(key);
+    }
+
+    private static CoarseSample lookupTestCoarse(
+            int ci, int cj, long key, boolean allowCompute, TestCoarseSupplier testSupplier) {
+        CoarseSample cached = lookupCachedCoarse(key);
+        if (cached != null) {
+            return cached;
+        }
+        CoarseSample sample = testSupplier.sampleCoarse(ci, cj, allowCompute);
+        if (sample != null) {
+            putCoarseCache(key, sample);
+        }
+        return sample;
+    }
+
+    private static void populateTestCoarseRing(int ci, int cj, TestCoarseSupplier testSupplier) {
+        reserveCoarseCacheCapacity(3 * 3);
+        for (int dr = -1; dr <= 1; dr++) {
+            for (int dc = -1; dc <= 1; dc++) {
+                int neighborCi = ci + dr;
+                int neighborCj = cj + dc;
+                long key = BiomeNeighborhood.coarseCellKey(neighborCi, neighborCj);
+                lookupTestCoarse(neighborCi, neighborCj, key, true, testSupplier);
+            }
+        }
+    }
+
+    private static boolean isCoarseRingCached(int ci, int cj) {
+        for (int dr = -1; dr <= 1; dr++) {
+            for (int dc = -1; dc <= 1; dc++) {
+                long key = BiomeNeighborhood.coarseCellKey(ci + dr, cj + dc);
+                if (!COARSE_CACHE.containsKey(key)) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    private static void reserveCoarseCacheCapacity(int entries) {
+        int targetSize = Math.max(0, MAX_COARSE_CACHE_SIZE - entries);
+        int excess = COARSE_CACHE.size() - targetSize;
+        if (excess <= 0) {
+            return;
+        }
+        COARSE_CACHE.entrySet().stream()
+                .limit(excess + MAX_CACHE_SIZE_HEADROOM)
+                .map(Map.Entry::getKey)
+                .forEach(COARSE_CACHE::remove);
     }
 
     /**
@@ -687,7 +712,7 @@ public final class LocalTerrainProvider {
                 if (sample != null) {
                     long key = BiomeNeighborhood.coarseCellKey(ci0 + r, cj0 + c);
                     putCoarseCache(key, sample);
-                    elevations.put(key, sample.elevMeters);
+                    elevations.put(key, sample.elevMeters());
                 }
             }
         }
