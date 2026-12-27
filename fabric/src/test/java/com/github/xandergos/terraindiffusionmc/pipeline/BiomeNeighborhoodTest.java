@@ -40,6 +40,12 @@ class BiomeNeighborhoodTest {
         };
         assertFalse(BiomeNeighborhood.isNearOcean(enclosedChannel, (short) 10, 16, 0));
         assertFalse(BiomeNeighborhood.isNearOcean(enclosedChannel, (short) 10, 63, 0));
+
+        BiomeNeighborhood.ElevationGrid deepChannel = (lx, lz, dx, dz) -> {
+            int x = lx + dx;
+            return x >= 0 && x < 16 ? (short) -100 : (short) 10;
+        };
+        assertTrue(BiomeNeighborhood.isNearOcean(deepChannel, (short) 10, 16, 0));
     }
 
     @Test
@@ -106,8 +112,25 @@ class BiomeNeighborhoodTest {
 
         BiomeNeighborhood.computeNeighborhoodMasks(flatLand, width, height);
 
-        assertTrue(reads.get() < 16 * width * height,
+        assertTrue(reads.get() < 32 * width * height,
                 "Dry tile preprocessing should be linear rather than a radius scan per column");
+    }
+
+    @Test
+    void biomeCellDrynessRequiresAllFourByFourColumns() {
+        short[][] elevations = new short[4][4];
+        for (short[] row : elevations) {
+            java.util.Arrays.fill(row, (short) 10);
+        }
+        elevations[3][3] = -10;
+        LocalTerrainProvider.HeightmapData data = new LocalTerrainProvider.HeightmapData(
+                elevations, new short[4][4], 4, 4);
+
+        assertFalse(data.isBiomeCellDry(0, 0));
+        elevations[3][3] = 10;
+        LocalTerrainProvider.HeightmapData dryData = new LocalTerrainProvider.HeightmapData(
+                elevations, new short[4][4], 4, 4);
+        assertTrue(dryData.isBiomeCellDry(0, 0));
     }
 
     @Test
@@ -142,6 +165,12 @@ class BiomeNeighborhoodTest {
         } finally {
             LocalTerrainProvider.clearTestCoarseSupplier();
         }
+    }
+
+    @Test
+    void providerSeedHasPrimitiveFallbackWithoutPipeline() {
+        LocalTerrainProvider.clearTestHeightmapSupplier();
+        assertEquals(0L, LocalTerrainProvider.getSeed());
     }
 
     @Test

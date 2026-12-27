@@ -34,8 +34,8 @@ class PreparedDetailDataTest {
             }
         }
 
-        PreparedDetailData prep = TerrainTilePreparer.prepareDetailDataFromNative(
-                nativeI0, nativeJ0, H, W, 1, pad, paddedElev, paddedClim, true, false, null);
+        PreparedDetailData prep = LocalTerrainProvider.prepareDetailDataFromNative(
+                nativeI0, nativeJ0, H, W, 1, pad, paddedElev, paddedClim, true);
 
         assertTrue(prep.hasMcInputs);
         // TD raw layer preserves exact unfloored native output & all 5 climate channels

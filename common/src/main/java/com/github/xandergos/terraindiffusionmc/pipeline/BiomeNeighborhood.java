@@ -49,7 +49,10 @@ public final class BiomeNeighborhood {
         Short elevationAt(int ci, int cj);
     }
 
-    public record NeighborhoodMasks(boolean[] nearOcean, boolean[] riverEnclosed) {
+    public record NeighborhoodMasks(
+            boolean[] nearOcean,
+            boolean[] riverEnclosed,
+            boolean[] dryBiomeCells) {
     }
 
     /**
@@ -113,6 +116,7 @@ public final class BiomeNeighborhood {
             ElevationGrid grid, int width, int height) {
         boolean[] nearOcean = new boolean[width * height];
         boolean[] riverEnclosed = new boolean[width * height];
+        boolean[] dryBiomeCells = new boolean[width * height];
         int haloWidth = width + 2 * COAST_RADIUS_BLOCKS;
         int haloHeight = height + 2 * COAST_RADIUS_BLOCKS;
         byte[] enclosureState = new byte[haloWidth * haloHeight];
@@ -135,11 +139,13 @@ public final class BiomeNeighborhood {
                     riverEnclosed[idx] = isCachedEnclosed(
                             grid, localX, localZ, haloWidth, enclosureState);
                 }
+                dryBiomeCells[localZ * width + localX] = isBiomeCellDry(
+                        grid, localX, localZ);
             }
         }
 
         if (!hasCoastalCandidate) {
-            return new NeighborhoodMasks(nearOcean, riverEnclosed);
+            return new NeighborhoodMasks(nearOcean, riverEnclosed, dryBiomeCells);
         }
 
         int[] coastalIntervals = new int[height * (width + 1)];
@@ -147,8 +153,10 @@ public final class BiomeNeighborhood {
             int localZ = hz - COAST_RADIUS_BLOCKS;
             for (int hx = 0; hx < haloWidth; hx++) {
                 int localX = hx - COAST_RADIUS_BLOCKS;
-                if (grid.elevAtOffset(localX, localZ, 0, 0) >= 0
-                        || isCachedEnclosed(grid, localX, localZ, haloWidth, enclosureState)) {
+                short elevation = grid.elevAtOffset(localX, localZ, 0, 0);
+                if (elevation >= 0
+                        || (elevation >= -RIVER_MAX_DEPTH_METERS
+                                && isCachedEnclosed(grid, localX, localZ, haloWidth, enclosureState))) {
                     continue;
                 }
                 addCoastalSource(localX, localZ, width, height, coastalIntervals);
@@ -165,7 +173,7 @@ public final class BiomeNeighborhood {
                         && isCoastalElevation(grid.elevAtOffset(x, z, 0, 0));
             }
         }
-        return new NeighborhoodMasks(nearOcean, riverEnclosed);
+        return new NeighborhoodMasks(nearOcean, riverEnclosed, dryBiomeCells);
     }
 
     /**
@@ -223,8 +231,9 @@ public final class BiomeNeighborhood {
                 if ((dx == 0 && dz == 0) || dx * dx + dz * dz > r2) {
                     continue;
                 }
-                if (grid.elevAtOffset(localX, localZ, dx, dz) < 0
-                        && !isEnclosedByLand(grid, localX + dx, localZ + dz, RIVER_LAND_RADIUS_BLOCKS)) {
+                short elevation = grid.elevAtOffset(localX, localZ, dx, dz);
+                if (elevation < 0
+                        && !isRiverEnclosed(grid, elevation, localX + dx, localZ + dz)) {
                     return true;
                 }
             }
@@ -287,5 +296,16 @@ public final class BiomeNeighborhood {
                 coastalIntervals[row + x1 + 1]--;
             }
         }
+    }
+
+    private static boolean isBiomeCellDry(ElevationGrid grid, int localX, int localZ) {
+        for (int dz = 0; dz < 4; dz++) {
+            for (int dx = 0; dx < 4; dx++) {
+                if (grid.elevAtOffset(localX, localZ, dx, dz) < 0) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 }

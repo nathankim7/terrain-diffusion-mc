@@ -130,22 +130,24 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
     public record NeighborhoodContext(
             boolean nearOcean,
             boolean riverEnclosed,
-            boolean macroOceanIsolated) {
+            boolean macroOceanIsolated,
+            boolean dryBiomeCell) {
 
         /** Compatibility default used by pre-PR #7 overloads that omit neighborhood flags. */
-        public static final NeighborhoodContext LEGACY_DEFAULT = new NeighborhoodContext(false, false, true);
+        public static final NeighborhoodContext LEGACY_DEFAULT = new NeighborhoodContext(false, false, true, true);
 
-        /** Reads all three neighborhood flags captured on a {@link HeightmapData} tile. */
+        /** Reads all four neighborhood flags captured on a {@link HeightmapData} tile. */
         public static NeighborhoodContext fromHeightmap(HeightmapData data, int localX, int localZ) {
             return new NeighborhoodContext(
                     data.isNearOcean(localX, localZ),
                     data.isRiverEnclosed(localX, localZ),
-                    data.isMacroOceanIsolated(localX, localZ));
+                    data.isMacroOceanIsolated(localX, localZ),
+                    data.isBiomeCellDry(localX, localZ));
         }
 
         /** Conservative context for coarse-only callers that lack local shoreline or channel geometry. */
         public static NeighborhoodContext coarseOnly(boolean macroOceanIsolated) {
-            return new NeighborhoodContext(false, false, macroOceanIsolated);
+            return new NeighborhoodContext(false, false, macroOceanIsolated, true);
         }
     }
 
@@ -608,7 +610,8 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
         float eNoise = EROSION_NOISE.GetNoise(blockX, blockZ);
         float wNoise = WEIRDNESS_NOISE.GetNoise(blockX, blockZ);
 
-        boolean mushroomIsland = isMushroomIsland(elevMeters, cNoise, neighborhood.macroOceanIsolated());
+        boolean mushroomIsland = isMushroomIsland(
+                elevMeters, cNoise, neighborhood.macroOceanIsolated(), neighborhood.dryBiomeCell());
         float continentalness = computeContinentalness(elevMeters, cNoise, neighborhood.nearOcean(), mushroomIsland);
         float erosion = computeErosion(elevMeters, slope, baseBiomeId, eNoise, neighborhood.nearOcean(), mushroomIsland);
         float weirdness = clamp(wNoise * WEIRDNESS_SCALE, -WEIRDNESS_LIMIT, WEIRDNESS_LIMIT);
@@ -675,11 +678,13 @@ public class TerrainDiffusionBiomeSource extends BiomeSource {
                 && cNoise > RIVER_MIN_C_NOISE;
     }
 
-    private static boolean isMushroomIsland(short elevMeters, float cNoise, boolean macroOceanIsolated) {
+    private static boolean isMushroomIsland(
+            short elevMeters, float cNoise, boolean macroOceanIsolated, boolean dryBiomeCell) {
         return elevMeters >= MUSHROOM_MIN_ELEV_METERS
                 && elevMeters <= MUSHROOM_MAX_ELEV_METERS
                 && cNoise > MUSHROOM_NOISE_THRESHOLD
-                && macroOceanIsolated;
+                && macroOceanIsolated
+                && dryBiomeCell;
     }
 
     private static float computeContinentalness(

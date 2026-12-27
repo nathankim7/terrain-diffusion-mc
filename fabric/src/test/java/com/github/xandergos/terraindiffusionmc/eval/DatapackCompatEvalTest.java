@@ -294,6 +294,23 @@ public class DatapackCompatEvalTest {
         int islandMushroom = countBiome(source, sampler, -2048, 2048, 32, h -> h.is(Biomes.MUSHROOM_FIELDS));
         assertTrue(islandMushroom > 0,
                 "Dry land surrounded by ocean coarse neighbors should be able to emit mushroom_fields");
+
+        TerrainDiffusionBiomeSource terrainSource = (TerrainDiffusionBiomeSource) source;
+        boolean verifiedBiomeCellGuard = false;
+        for (int x = -2048; x <= 2048 && !verifiedBiomeCellGuard; x += 16) {
+            var dryCell = terrainSource.sampleSurfaceBiomeAndClimate(
+                    x, 0, (short) 50, BiomeClassifier.PLAINS, 0.0f, 14.0f, 900.0f, true,
+                    new TerrainDiffusionBiomeSource.NeighborhoodContext(false, false, true, true));
+            if (dryCell.biome().is(Biomes.MUSHROOM_FIELDS)) {
+                var wetCell = terrainSource.sampleSurfaceBiomeAndClimate(
+                        x, 0, (short) 50, BiomeClassifier.PLAINS, 0.0f, 14.0f, 900.0f, true,
+                        new TerrainDiffusionBiomeSource.NeighborhoodContext(false, false, true, false));
+                assertFalse(wetCell.biome().is(Biomes.MUSHROOM_FIELDS),
+                        "A 4x4 biome cell containing submerged terrain must not be mushroom_fields");
+                verifiedBiomeCellGuard = true;
+            }
+        }
+        assertTrue(verifiedBiomeCellGuard, "Expected at least one mushroom-eligible sampled cell");
         LocalTerrainProvider.clearTestCoarseSupplier();
     }
 
@@ -1266,7 +1283,8 @@ public class DatapackCompatEvalTest {
                     chunk.getBlockState(new BlockPos(sc[0], topY, sc[1])).getBlock()).getPath();
             Holder<Biome> colBiome = chunk.getNoiseBiome(sc[0] >> 2, topY >> 2, sc[1] >> 2);
             String biomeId = colBiome.unwrapKey().map(k -> k.location().toString()).orElse("?");
-            Boolean ok = topY < generator.getSeaLevel()
+            Boolean ok = hasFluidAboveSurface(
+                    chunk, sc[0], topY, sc[1], generator.getSeaLevel())
                     ? Boolean.valueOf(!biomeId.endsWith("mushroom_fields")
                             && surfaceExpectationSubmergedOk(topBlock))
                     : surfaceExpectationOk(biomeId, topBlock);
@@ -1300,6 +1318,15 @@ public class DatapackCompatEvalTest {
             }
         }
         return new int[] { checks, passed };
+    }
+
+    private static boolean hasFluidAboveSurface(ProtoChunk chunk, int x, int topY, int z, int seaLevel) {
+        for (int y = topY; y < seaLevel; y++) {
+            if (!chunk.getBlockState(new BlockPos(x, y, z)).getFluidState().isEmpty()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static void populateSurfaceChunk(

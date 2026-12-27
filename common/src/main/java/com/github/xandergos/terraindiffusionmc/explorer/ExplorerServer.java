@@ -1046,7 +1046,7 @@ public final class ExplorerServer {
         int half = detailSize / 2;
         int i0 = centerI - half;
         int j0 = centerJ - half;
-        boolean fetchClimate = needClimate || BIOME_SOURCE != null;
+        boolean fetchClimate = needClimate;
         LocalTerrainProvider.PreparedDetailData prepared = LocalTerrainProvider.getPreparedDetailData(
                 i0, j0, detailSize, detailSize, fetchClimate, scale);
         float[] elevFlat = prepared.rawElev;
@@ -1089,7 +1089,7 @@ public final class ExplorerServer {
                     boolean macroOceanIsolated = prepared.mcMacroOceanIsolated == null
                             || prepared.mcMacroOceanIsolated[idx];
                     NeighborhoodContext context = new NeighborhoodContext(
-                            nearOcean, riverEnclosed, macroOceanIsolated);
+                            nearOcean, riverEnclosed, macroOceanIsolated, elevMeters >= 0);
 
                     BiomeClimateSample sample = yOverride != null
                             ? bs.sampleBiomeAndClimate(blockX, yOverride, blockZ, elevMeters, baseBiomeId, slope, tempC,

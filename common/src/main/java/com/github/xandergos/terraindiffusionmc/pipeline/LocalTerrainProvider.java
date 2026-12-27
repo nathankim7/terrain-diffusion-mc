@@ -95,6 +95,7 @@ public final class LocalTerrainProvider {
         public final boolean[] macroOceanIsolated;
         private final boolean[] nearOcean;
         private final boolean[] riverEnclosed;
+        private final boolean[] dryBiomeCells;
 
         public HeightmapData(short[][] heightmap, short[][] biomeIds, int width, int height) {
             this(heightmap, biomeIds, width, height, null, null, 0, null);
@@ -123,6 +124,7 @@ public final class LocalTerrainProvider {
                     BiomeNeighborhood.computeNeighborhoodMasks(this, width, height);
             this.nearOcean = masks.nearOcean();
             this.riverEnclosed = masks.riverEnclosed();
+            this.dryBiomeCells = masks.dryBiomeCells();
         }
 
         /**
@@ -179,6 +181,13 @@ public final class LocalTerrainProvider {
             int z = TerrainTilePreparer.clamp(localZ, 0, height - 1);
             int idx = z * width + x;
             return riverEnclosed[idx];
+        }
+
+        /** Returns whether the 4x4 block biome cell starting at this column is fully dry. */
+        public boolean isBiomeCellDry(int localX, int localZ) {
+            int x = TerrainTilePreparer.clamp(localX, 0, width - 1);
+            int z = TerrainTilePreparer.clamp(localZ, 0, height - 1);
+            return dryBiomeCells[z * width + x];
         }
     }
 
@@ -398,7 +407,8 @@ public final class LocalTerrainProvider {
 
     /** Returns the current world seed used by the pipeline. */
     public static long getSeed() {
-        return INSTANCE != null && INSTANCE.pipeline != null ? INSTANCE.pipeline.getSeed() : null;
+        LocalTerrainProvider provider = INSTANCE;
+        return provider != null && provider.pipeline != null ? provider.pipeline.getSeed() : 0L;
     }
 
     public static void clearCache() {
@@ -456,6 +466,17 @@ public final class LocalTerrainProvider {
                     nativeI0, nativeJ0, nativeH, nativeW, clampedScale, pad,
                     out[0], out[1], withClimate, withClimate, isolationSnapshot);
         });
+    }
+
+    /**
+     * Pure preparation step retained for callers of the original public API.
+     */
+    public static PreparedDetailData prepareDetailDataFromNative(
+            int nativeI0, int nativeJ0, int nativeH, int nativeW, int scale, int pad,
+            float[] paddedElev, float[] paddedClimate, boolean withMcInputs) {
+        return TerrainTilePreparer.prepareDetailDataFromNative(
+                nativeI0, nativeJ0, nativeH, nativeW, scale, pad,
+                paddedElev, paddedClimate, withMcInputs, false, null);
     }
 
     /**
