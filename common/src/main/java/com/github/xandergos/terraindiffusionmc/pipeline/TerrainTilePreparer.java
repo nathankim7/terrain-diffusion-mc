@@ -8,10 +8,14 @@ import java.util.HashMap;
 import java.util.Map;
 
 /**
- * Stateless terrain preparation helpers shared by worldgen tile generation and the explorer.
+ * Stateless terrain preparation helpers shared by worldgen tile generation and
+ * the explorer.
  *
- * <p>Isolates upsampling, elevation detail noise, Sobel slope calculation, padding crops, and
- * {@link PreparedDetailData} assembly from {@link LocalTerrainProvider}'s caching, lifecycle,
+ * <p>
+ * Isolates upsampling, elevation detail noise, Sobel slope calculation, padding
+ * crops, and
+ * {@link PreparedDetailData} assembly from {@link LocalTerrainProvider}'s
+ * caching, lifecycle,
  * and executor responsibilities.
  */
 final class TerrainTilePreparer {
@@ -64,6 +68,21 @@ final class TerrainTilePreparer {
             this.macroOceanIsolated = new boolean[size];
         }
 
+        void writeDetailSample(
+                int idx, HeightmapData data, int localX, int localZ,
+                short[][] slopeMap, int slopeW, int slopeH, int slopeX, int slopeZ, float pixelSizeM,
+                float[] climate, int climatePlane, int climateIdx) {
+            this.elevMeters[idx] = data.heightmap[localZ][localX];
+            this.baseBiomeIds[idx] = data.biomeIds[localZ][localX];
+            this.slope[idx] = BiomeNeighborhood.computeLocalSlope(
+                    slopeMap, slopeW, slopeH, slopeX, slopeZ, pixelSizeM);
+            this.tempC[idx] = climate[CLIMATE_CHANNEL_TEMP * climatePlane + climateIdx];
+            this.precip[idx] = Math.max(0f, climate[CLIMATE_CHANNEL_PRECIP * climatePlane + climateIdx]);
+            this.nearOcean[idx] = data.isNearOcean(localX, localZ);
+            this.riverEnclosed[idx] = data.isRiverEnclosed(localX, localZ);
+            this.macroOceanIsolated[idx] = data.isMacroOceanIsolated(localX, localZ);
+        }
+
         PreparedDetailData toPrepared(float[] rawElev, float[] rawClimate) {
             return new PreparedDetailData(
                     rawElev, rawClimate, true,
@@ -105,7 +124,10 @@ final class TerrainTilePreparer {
         return buffers.toPrepared(rawElev, rawClimate.data);
     }
 
-    /** Prepares a native-resolution ({@code scale == 1}) tile using the exact worldgen classifier path. */
+    /**
+     * Prepares a native-resolution ({@code scale == 1}) tile using the exact
+     * worldgen classifier path.
+     */
     static HeightmapData prepare1x(
             int i1, int j1, int height, int width,
             float[] elevFlat, float[] elevPadded, float[] climate,
@@ -121,10 +143,14 @@ final class TerrainTilePreparer {
     }
 
     /**
-     * Prepares an upsampled ({@code scale > 1}) tile using bilinear resize and slope-modulated noise.
+     * Prepares an upsampled ({@code scale > 1}) tile using bilinear resize and
+     * slope-modulated noise.
      *
-     * <p>When {@code blockBiomePad > 0}, elevation noise is applied over the padded region (with
-     * its 1-pixel gradient halo) and the center tile is cropped from that same noisy buffer so
+     * <p>
+     * When {@code blockBiomePad > 0}, elevation noise is applied over the padded
+     * region (with
+     * its 1-pixel gradient halo) and the center tile is cropped from that same
+     * noisy buffer so
      * neighborhood checks see elevations identical to the final center heightmap.
      */
     static HeightmapData prepareUpsampled(
@@ -221,8 +247,8 @@ final class TerrainTilePreparer {
         for (int r = 0; r < nativeH; r++) {
             for (int c = 0; c < nativeW; c++) {
                 int idx = r * nativeW + c;
-                writeDetailSample(
-                        buffers, idx, data, c, r,
+                buffers.writeDetailSample(
+                        idx, data, c, r,
                         hmPadded, nativeW + 2, nativeH + 2, c + 1, r + 1, NATIVE_RESOLUTION,
                         rawClimate, nPlane, idx);
             }
@@ -278,28 +304,13 @@ final class TerrainTilePreparer {
                     int localX = 1 + c * scale;
                     int idx = r * nativeW + c;
                     int sIdx = localZ * strip.width + localX;
-                    writeDetailSample(
-                            buffers, idx, strip, localX, localZ,
+                    buffers.writeDetailSample(
+                            idx, strip, localX, localZ,
                             strip.heightmap, strip.width, strip.height, localX, localZ, pixelSizeM,
                             strip.climate, stripPlane, sIdx);
                 }
             }
         }
-    }
-
-    private static void writeDetailSample(
-            DetailOutputBuffers buffers, int idx, HeightmapData data, int localX, int localZ,
-            short[][] slopeMap, int slopeW, int slopeH, int slopeX, int slopeZ, float pixelSizeM,
-            float[] climate, int climatePlane, int climateIdx) {
-        buffers.elevMeters[idx] = data.heightmap[localZ][localX];
-        buffers.baseBiomeIds[idx] = data.biomeIds[localZ][localX];
-        buffers.slope[idx] = BiomeNeighborhood.computeLocalSlope(
-                slopeMap, slopeW, slopeH, slopeX, slopeZ, pixelSizeM);
-        buffers.tempC[idx] = climate[CLIMATE_CHANNEL_TEMP * climatePlane + climateIdx];
-        buffers.precip[idx] = Math.max(0f, climate[CLIMATE_CHANNEL_PRECIP * climatePlane + climateIdx]);
-        buffers.nearOcean[idx] = data.isNearOcean(localX, localZ);
-        buffers.riverEnclosed[idx] = data.isRiverEnclosed(localX, localZ);
-        buffers.macroOceanIsolated[idx] = data.isMacroOceanIsolated(localX, localZ);
     }
 
     private static float[] cropClimateChannels(
@@ -363,7 +374,7 @@ final class TerrainTilePreparer {
             int i1, int j1, int height, int width, float pixelSizeM) {
         float[] slopeGradient = sobelGradient(elevPadded, width + 2, height, width);
         float[] elevOut = elevSmooth.clone();
-        float resolutionScale = pixelSizeM / NATIVE_RESOLUTION;
+        float resolutionScale = pixelSizeM / NATIVE_RESOLUTION; // equiv to 1 / scale
         float normFactor = ELEV_NOISE_NORM_BASE * resolutionScale;
         float ampC = ELEV_NOISE_AMP_COARSE * resolutionScale;
         float ampF = ELEV_NOISE_AMP_FINE * resolutionScale;

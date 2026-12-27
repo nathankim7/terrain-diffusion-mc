@@ -23,16 +23,18 @@ import java.nio.charset.StandardCharsets;
 import java.util.Optional;
 
 /**
- * Loads explicit {@code multi_noise} biome parameter lists from datapacks (such as WWOO)
- * and applies them to {@link TerrainDiffusionBiomeSource} instances inside world registries.
+ * Loads explicit {@code multi_noise} biome parameter lists from datapacks (such
+ * as WWOO)
+ * and applies them to {@link TerrainDiffusionBiomeSource} instances inside
+ * world registries.
  */
 final class DatapackMultiNoiseOverrideLoader {
     private static final Logger LOG = LoggerFactory.getLogger(DatapackMultiNoiseOverrideLoader.class);
 
-    private static final ResourceLocation OVERWORLD_DIMENSION_JSON =
-            ResourceLocation.withDefaultNamespace("dimension/overworld.json");
-    private static final ResourceLocation NORMAL_PRESET_JSON =
-            ResourceLocation.withDefaultNamespace("worldgen/world_preset/normal.json");
+    private static final ResourceLocation OVERWORLD_DIMENSION_JSON = ResourceLocation
+            .withDefaultNamespace("dimension/overworld.json");
+    private static final ResourceLocation NORMAL_PRESET_JSON = ResourceLocation
+            .withDefaultNamespace("worldgen/world_preset/normal.json");
 
     private DatapackMultiNoiseOverrideLoader() {
     }
@@ -44,8 +46,8 @@ final class DatapackMultiNoiseOverrideLoader {
         if (resourceManager == null || registries == null) {
             return false;
         }
-        Climate.ParameterList<Holder<Biome>> parsed =
-                parseFromResource(resourceManager, registries, OVERWORLD_DIMENSION_JSON, false);
+        Climate.ParameterList<Holder<Biome>> parsed = parseFromResource(resourceManager, registries,
+                OVERWORLD_DIMENSION_JSON, false);
         if (parsed == null) {
             parsed = parseFromResource(resourceManager, registries, NORMAL_PRESET_JSON, true);
         }
@@ -64,6 +66,14 @@ final class DatapackMultiNoiseOverrideLoader {
                 tdbs.setDatapackMultiNoiseOverride(override);
             }
         }));
+        // Separate override accessed through the WorldPreset registry rather than
+        // LevelStem. Under normal Minecraft loading, dimensions from WorldPresets are
+        // 'baked' into the LevelStem registry, thus necessitating only the override in
+        // LevelStem. However, since `StandaloneBiomeBootstrap` only loads the TD
+        // WorldPreset without performing the 'bake' step, this override is needed to
+        // ensure datapack biomes get in through that path as well.
+        // TODO: take a second look at these code paths and see if they can be
+        // refactored more intuitively.
         registries.lookup(Registries.WORLD_PRESET).ifPresent(presets -> presets.listElements().forEach(ref -> {
             if (!ref.isBound()) {
                 return;

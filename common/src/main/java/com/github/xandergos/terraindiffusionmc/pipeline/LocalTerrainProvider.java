@@ -19,12 +19,17 @@ import java.util.concurrent.FutureTask;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * Manages the local {@link WorldPipeline} lifecycle, single-threaded inference executor,
+ * Manages the local {@link WorldPipeline} lifecycle, single-threaded inference
+ * executor,
  * tile/coarse caches, and test supplier hooks.
  *
- * <p>When {@code scale == 1} the pipeline is sampled at native model resolution directly.
- * When {@code scale > 1} the pipeline is sampled at native resolution and bilinearly upsampled
- * (delegated to {@link TerrainTilePreparer}), giving 1 block = {@code nativeResolution / scale}.
+ * <p>
+ * When {@code scale == 1} the pipeline is sampled at native model resolution
+ * directly.
+ * When {@code scale > 1} the pipeline is sampled at native resolution and
+ * bilinearly upsampled
+ * (delegated to {@link TerrainTilePreparer}), giving 1 block =
+ * {@code nativeResolution / scale}.
  */
 public final class LocalTerrainProvider {
     private static final Logger LOG = LoggerFactory.getLogger(LocalTerrainProvider.class);
@@ -35,14 +40,18 @@ public final class LocalTerrainProvider {
 
     private static final int COARSE_TO_NATIVE = 32 * WorldPipelineModelConfig.latentCompression();
 
-    /** Padding around a tile covering the combined coastal and river-enclosure search radii. */
+    /**
+     * Padding around a tile covering the combined coastal and river-enclosure
+     * search radii.
+     */
     public static final int BIOME_ELEV_PAD = BiomeNeighborhood.BIOME_ELEV_PAD;
 
     private static final int MAX_CACHE_SIZE = 64;
     private static final int MAX_CACHE_SIZE_HEADROOM = 8;
     private static final int MAX_COARSE_CACHE_SIZE = 16384;
 
-    // Default spawn/explorer coarse range pre-warmed once already resident in MemoryTileStore.
+    // Default spawn/explorer coarse range pre-warmed once already resident in
+    // MemoryTileStore.
     private static final int INTERIOR_COARSE_WARM_MIN = -32;
     private static final int INTERIOR_COARSE_WARM_MAX = 48;
 
@@ -58,24 +67,40 @@ public final class LocalTerrainProvider {
     // =========================================================================
 
     /**
-     * Tile heightmap and biome data produced for worldgen or synthetic test suppliers.
+     * Tile heightmap and biome data produced for worldgen or synthetic test
+     * suppliers.
      *
-     * <p>The {@code nearOceanCache} and {@code riverEnclosedCache} arrays lazily memoize
-     * X/Z-only neighborhood checks across vertical biome queries using single-byte tristate
-     * entries (pure and idempotent, so unsynchronized concurrent writes can only duplicate work).
+     * <p>
+     * The {@code nearOceanCache} and {@code riverEnclosedCache} arrays lazily
+     * memoize
+     * X/Z-only neighborhood checks across vertical biome queries using single-byte
+     * tristate
+     * entries (pure and idempotent, so unsynchronized concurrent writes can only
+     * duplicate work).
      */
     public static final class HeightmapData implements BiomeNeighborhood.ElevationGrid {
         private static final byte FLAG_UNCOMPUTED = 0;
         private static final byte FLAG_FALSE = 1;
         private static final byte FLAG_TRUE = 2;
 
+        // The core object of this class. Stores a 2D grid of elevation values in
+        // signed-sqrt form. Consumed mainly by Minecraft-facing and visualization code.
         public final short[][] heightmap;
         public final short[][] biomeIds;
+        // The width and height of `heightmap`.
         public final int width;
         public final int height;
         public final float[] climate;
+        // The same data as in `heightmap`, but extended on each side with the
+        // elevations of neighbouring (i.e. outside the bounds of `height` x `width`)
+        // pixels. `elevPad` is the width of the padding on a single side.
+        // Stored as a row-major 1D array, the format both
+        // produced by the Model (in fact, `heightmap` itself is a cropping and
+        // reshaping of `elevPadded`) and consumed by most terrain processing code.
         public final short[] elevPadded;
         public final int elevPad;
+        // Cache arrays for expensive calculations involving point-radius regions.
+        // All use the same 1D format as `elevPadded`.
         public final boolean[] macroOceanIsolated;
         private final byte[] nearOceanCache;
         private final byte[] riverEnclosedCache;
@@ -109,7 +134,8 @@ public final class LocalTerrainProvider {
 
         /**
          * Reads floored elevation (in meters) at {@code (localX + dx, localZ + dz)},
-         * using the padded elevation border when available and clamping cleanly otherwise.
+         * using the padded elevation border when available and clamping cleanly
+         * otherwise.
          */
         @Override
         public short elevAtOffset(int localX, int localZ, int dx, int dz) {
@@ -127,7 +153,10 @@ public final class LocalTerrainProvider {
             return heightmap[cz][cx];
         }
 
-        /** Returns the captured macro-ocean isolation flag, defaulting to {@code true} when absent. */
+        /**
+         * Returns the captured macro-ocean isolation flag, defaulting to {@code true}
+         * when absent.
+         */
         public boolean isMacroOceanIsolated(int localX, int localZ) {
             if (macroOceanIsolated == null) {
                 return true;
@@ -137,7 +166,10 @@ public final class LocalTerrainProvider {
             return macroOceanIsolated[z * width + x];
         }
 
-        /** Returns whether {@code (localX, localZ)} lies in a low coastal zone near non-enclosed ocean. */
+        /**
+         * Returns whether {@code (localX, localZ)} lies in a low coastal zone near
+         * non-enclosed ocean.
+         */
         public boolean isNearOcean(int localX, int localZ) {
             int x = TerrainTilePreparer.clamp(localX, 0, width - 1);
             int z = TerrainTilePreparer.clamp(localZ, 0, height - 1);
@@ -151,7 +183,10 @@ public final class LocalTerrainProvider {
             return value;
         }
 
-        /** Returns whether {@code (localX, localZ)} is a shallow submerged column enclosed by opposing land banks. */
+        /**
+         * Returns whether {@code (localX, localZ)} is a shallow submerged column
+         * enclosed by opposing land banks.
+         */
         public boolean isRiverEnclosed(int localX, int localZ) {
             int x = TerrainTilePreparer.clamp(localX, 0, width - 1);
             int z = TerrainTilePreparer.clamp(localZ, 0, height - 1);
@@ -180,7 +215,8 @@ public final class LocalTerrainProvider {
 
     /**
      * Combined raw native model output (for TD explorer layers) alongside the exact
-     * worldgen-prepared block-space inputs sampled at {@code ((nativeI0+r)*scale, (nativeJ0+c)*scale)}
+     * worldgen-prepared block-space inputs sampled at
+     * {@code ((nativeI0+r)*scale, (nativeJ0+c)*scale)}
      * (for Minecraft climate and biome explorer layers).
      */
     public static final class PreparedDetailData {
@@ -197,17 +233,17 @@ public final class LocalTerrainProvider {
         public final boolean[] mcMacroOceanIsolated;
 
         public PreparedDetailData(float[] rawElev, float[] rawClimate, boolean hasMcInputs,
-                                  short[] mcElevMeters, short[] mcBaseBiomeIds, float[] mcSlope,
-                                  float[] mcTempC, float[] mcPrecip) {
+                short[] mcElevMeters, short[] mcBaseBiomeIds, float[] mcSlope,
+                float[] mcTempC, float[] mcPrecip) {
             this(rawElev, rawClimate, hasMcInputs, mcElevMeters, mcBaseBiomeIds, mcSlope, mcTempC, mcPrecip,
                     null, null, null);
         }
 
         public PreparedDetailData(float[] rawElev, float[] rawClimate, boolean hasMcInputs,
-                                  short[] mcElevMeters, short[] mcBaseBiomeIds, float[] mcSlope,
-                                  float[] mcTempC, float[] mcPrecip,
-                                  boolean[] mcNearOcean, boolean[] mcRiverEnclosed,
-                                  boolean[] mcMacroOceanIsolated) {
+                short[] mcElevMeters, short[] mcBaseBiomeIds, float[] mcSlope,
+                float[] mcTempC, float[] mcPrecip,
+                boolean[] mcNearOcean, boolean[] mcRiverEnclosed,
+                boolean[] mcMacroOceanIsolated) {
             this.rawElev = rawElev;
             this.rawClimate = rawClimate;
             this.hasMcInputs = hasMcInputs;
@@ -245,7 +281,10 @@ public final class LocalTerrainProvider {
     private static final Map<CacheKey, Future<HeightmapData>> PENDING = new ConcurrentHashMap<>();
     private static final Map<Long, CoarseSample> COARSE_CACHE = new ConcurrentHashMap<>();
 
-    /** Single thread for {@code pipeline.get()} so {@code MemoryTileStore} is not accessed concurrently. */
+    /**
+     * Single thread for {@code pipeline.get()} so {@code MemoryTileStore} is not
+     * accessed concurrently.
+     */
     private static final ExecutorService INFERENCE_EXECUTOR = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "terrain-diffusion-inference");
         t.setDaemon(true);
@@ -257,7 +296,6 @@ public final class LocalTerrainProvider {
     private static volatile TestHeightmapSupplier TEST_HEIGHTMAP_SUPPLIER;
     private static volatile TestCoarseSupplier TEST_COARSE_SUPPLIER;
     private static volatile LocalTerrainProvider INSTANCE;
-    private static long instanceSeed;
 
     private final WorldPipeline pipeline;
 
@@ -307,26 +345,26 @@ public final class LocalTerrainProvider {
     }
 
     /**
-     * Initializes the provider with the given 64-bit world seed. Creates the pipeline once;
+     * Initializes the provider with the given 64-bit world seed. Creates the
+     * pipeline once;
      * subsequent worlds only update the seed and clear caches.
      */
     public static synchronized void init(long seed) {
         if (TEST_HEIGHTMAP_SUPPLIER != null) {
-            instanceSeed = seed;
             clearCache();
             return;
         }
         PipelineModels models = requireLoadedModels();
         if (INSTANCE == null) {
             INSTANCE = new LocalTerrainProvider(seed, models);
-            instanceSeed = seed;
         } else {
             updateSeedIfChanged(INSTANCE, seed);
         }
     }
 
     /**
-     * Initializes a coarse-only pipeline (loads only {@code coarse_model.onnx}) for standalone
+     * Initializes a coarse-only pipeline (loads only {@code coarse_model.onnx}) for
+     * standalone
      * visualization and elevation histogram tools.
      */
     public static synchronized void initCoarseOnly(long seed) {
@@ -341,7 +379,6 @@ public final class LocalTerrainProvider {
         OnnxModel coarseModel = new OnnxModel(ModelAssetManager.resolveAssetPath("coarse_model.onnx"), "coarse");
         WorldPipeline coarsePipeline = WorldPipeline.coarseOnly(seed, coarseModel, true);
         INSTANCE = new LocalTerrainProvider(coarsePipeline);
-        instanceSeed = seed;
     }
 
     public static LocalTerrainProvider getInstance() {
@@ -363,7 +400,6 @@ public final class LocalTerrainProvider {
                 return INSTANCE;
             }
             INSTANCE = new LocalTerrainProvider(0L, requireLoadedModels());
-            instanceSeed = 0L;
         }
         return INSTANCE;
     }
@@ -374,19 +410,23 @@ public final class LocalTerrainProvider {
         return provider != null && provider.pipeline != null && provider.pipeline.isCoarseOnly();
     }
 
-    /** Closes any owned pipeline models and resets the provider (used by standalone CLIs on shutdown). */
+    /**
+     * Closes any owned pipeline models and resets the provider (used by standalone
+     * CLIs on shutdown).
+     */
     public static synchronized void shutdown() {
         clearCache();
-        LocalTerrainProvider provider = INSTANCE;
-        INSTANCE = null;
-        if (provider != null && provider.pipeline != null) {
-            provider.pipeline.close();
+
+        if (INSTANCE != null && INSTANCE.pipeline != null) {
+            INSTANCE.pipeline.close();
         }
+
+        INSTANCE = null;
     }
 
     /** Returns the current world seed used by the pipeline. */
     public static long getSeed() {
-        return instanceSeed;
+        return INSTANCE != null && INSTANCE.pipeline != null ? INSTANCE.pipeline.getSeed() : null;
     }
 
     public static void clearCache() {
@@ -405,9 +445,8 @@ public final class LocalTerrainProvider {
     }
 
     private static void updateSeedIfChanged(LocalTerrainProvider provider, long newSeed) {
-        if (instanceSeed != newSeed) {
+        if (provider.pipeline.getSeed() != newSeed) {
             provider.pipeline.setSeed(newSeed);
-            instanceSeed = newSeed;
             clearCache();
         }
     }
@@ -417,8 +456,10 @@ public final class LocalTerrainProvider {
     // =========================================================================
 
     /**
-     * Fetches raw native terrain/climate data for {@code [nativeI0, nativeI0+nativeH) x [nativeJ0, nativeJ0+nativeW)}
-     * and, when {@code withClimate} is true, also prepares the exact worldgen block-space inputs
+     * Fetches raw native terrain/climate data for
+     * {@code [nativeI0, nativeI0+nativeH) x [nativeJ0, nativeJ0+nativeW)}
+     * and, when {@code withClimate} is true, also prepares the exact worldgen
+     * block-space inputs
      * at the corresponding world block coordinates for the given {@code scale}.
      */
     public static PreparedDetailData getPreparedDetailData(
@@ -446,21 +487,10 @@ public final class LocalTerrainProvider {
     }
 
     /**
-     * Pure preparation step shared by {@link #getPreparedDetailData} and unit tests.
-     * Reuses the exact same {@link #prepare1x} / {@link #prepareUpsampled} helpers as worldgen.
-     */
-    public static PreparedDetailData prepareDetailDataFromNative(
-            int nativeI0, int nativeJ0, int nativeH, int nativeW, int scale, int pad,
-            float[] paddedElev, float[] paddedClimate, boolean withMcInputs) {
-        return TerrainTilePreparer.prepareDetailDataFromNative(
-                nativeI0, nativeJ0, nativeH, nativeW, scale, pad,
-                paddedElev, paddedClimate, withMcInputs, false, null);
-    }
-
-    /**
      * Runs elevation and climate inference on the inference thread.
      *
-     * @return {@code float[2]}: {@code [0]} = elev ({@code H*W}), {@code [1]} = climate ({@code 5*H*W}, or null)
+     * @return {@code float[2]}: {@code [0]} = elev ({@code H*W}), {@code [1]} =
+     *         climate ({@code 5*H*W}, or null)
      */
     public static float[][] getPipelineData(int i1, int j1, int i2, int j2, boolean withClimate) throws Exception {
         return submitToInferenceThread(() -> getInstance().pipeline.get(i1, j1, i2, j2, withClimate));
@@ -468,7 +498,8 @@ public final class LocalTerrainProvider {
 
     /**
      * Fetches a coarse tensor slice on the inference thread.
-     * Coordinates are in coarse index units (1 unit = {@code 32 * latentCompression} native pixels).
+     * Coordinates are in coarse index units (1 unit =
+     * {@code 32 * latentCompression} native pixels).
      *
      * @return {@link FloatTensor} with shape {@code [7, ci1-ci0, cj1-cj0]}
      */
@@ -490,7 +521,6 @@ public final class LocalTerrainProvider {
         submitToInferenceThread(() -> {
             LocalTerrainProvider provider = getInstance();
             provider.pipeline.setSeed(newSeed);
-            instanceSeed = newSeed;
             clearCache();
             return null;
         });
@@ -511,7 +541,10 @@ public final class LocalTerrainProvider {
     // Coarse sampling & cache
     // =========================================================================
 
-    /** Returns the physical block width of one coarse pixel at the current world scale. */
+    /**
+     * Returns the physical block width of one coarse pixel at the current world
+     * scale.
+     */
     public static int blocksPerCoarsePixel() {
         return COARSE_TO_NATIVE * WorldScaleManager.getCurrentScale();
     }
@@ -526,7 +559,8 @@ public final class LocalTerrainProvider {
     }
 
     /**
-     * Lock-free lookup of an already-cached coarse sample without triggering inference or
+     * Lock-free lookup of an already-cached coarse sample without triggering
+     * inference or
      * submitting tasks to {@code INFERENCE_EXECUTOR}.
      */
     public static CoarseSample getCachedCoarseSample(int blockX, int blockZ) {
@@ -537,10 +571,13 @@ public final class LocalTerrainProvider {
     }
 
     /**
-     * Samples coarse elevation and climate for {@code (blockX, blockZ)} without running the
+     * Samples coarse elevation and climate for {@code (blockX, blockZ)} without
+     * running the
      * base or decoder diffusion models.
      *
-     * <p>When {@code allowCompute} is false, only already-cached coarse data is read (never
+     * <p>
+     * When {@code allowCompute} is false, only already-cached coarse data is read
+     * (never
      * triggering ONNX inference or blocking on {@code INFERENCE_EXECUTOR}).
      */
     public static CoarseSample sampleCoarseAtBlock(int blockX, int blockZ, boolean allowCompute) {
@@ -598,8 +635,10 @@ public final class LocalTerrainProvider {
     }
 
     /**
-     * Captures a request-scoped snapshot of the coarse ring surrounding a native tile
-     * (when already resident in {@code MemoryTileStore}) and warms {@code COARSE_CACHE}.
+     * Captures a request-scoped snapshot of the coarse ring surrounding a native
+     * tile
+     * (when already resident in {@code MemoryTileStore}) and warms
+     * {@code COARSE_CACHE}.
      */
     private MacroOceanIsolationSnapshot captureMacroOceanIsolationSnapshot(
             int i1, int j1, int i2, int j2, int scale) {
@@ -683,7 +722,8 @@ public final class LocalTerrainProvider {
     // =========================================================================
 
     /**
-     * Returns a cached full-resolution heightmap tile if already present, without triggering
+     * Returns a cached full-resolution heightmap tile if already present, without
+     * triggering
      * diffusion inference or model loading.
      */
     public static HeightmapData getCachedHeightmap(int i1, int j1, int i2, int j2) {
@@ -698,7 +738,9 @@ public final class LocalTerrainProvider {
     /**
      * Fetches the heightmap for a block-coordinate region ({@code i = Z, j = X}).
      *
-     * <p>Blocks the calling thread until the tile is ready (uncached tiles can take 10-30+ seconds).
+     * <p>
+     * Blocks the calling thread until the tile is ready (uncached tiles can take
+     * 10-30+ seconds).
      */
     public HeightmapData fetchHeightmap(int i1, int j1, int i2, int j2) {
         CacheKey key = new CacheKey(i1, j1, i2, j2);
@@ -763,7 +805,7 @@ public final class LocalTerrainProvider {
     }
 
     // =========================================================================
-    // Pipeline fetch & preparation facades
+    // Pipeline fetch & preparation
     // =========================================================================
 
     private HeightmapData handle1x(int i1, int j1, int i2, int j2) {
@@ -788,8 +830,9 @@ public final class LocalTerrainProvider {
         int i2n = TerrainTilePreparer.ceilDiv(i2, scale);
         int j2n = TerrainTilePreparer.ceilDiv(j2, scale);
 
-        // Enough native padding for BIOME_ELEV_PAD upsampled block neighbors plus bilinear margin.
-        int nativePad = Math.max(2, TerrainTilePreparer.ceilDiv(pad, scale) + 2);
+        // Enough native padding for BIOME_ELEV_PAD upsampled block neighbors plus
+        // bilinear margin.
+        int nativePad = TerrainTilePreparer.ceilDiv(pad, scale) + 2;
         int i1p = i1n - nativePad;
         int j1p = j1n - nativePad;
         int i2p = i2n + nativePad;
@@ -800,27 +843,5 @@ public final class LocalTerrainProvider {
         return TerrainTilePreparer.prepareUpsampled(
                 i1, j1, i2, j2, scale, i1n, j1n, i2p - i1p, j2p - j1p,
                 nativePad, pad, out[0], out[1], true, isolationSnapshot);
-    }
-
-    static HeightmapData prepare1x(int i1, int j1, int H, int W,
-                                   float[] elevFlat, float[] elevPadded, float[] climate) {
-        return TerrainTilePreparer.prepare1x(
-                i1, j1, H, W, elevFlat, elevPadded, climate,
-                null, 0, false, null);
-    }
-
-    static HeightmapData prepareUpsampled(int i1, int j1, int i2, int j2, int scale,
-                                          int i1n, int j1n, int nH, int nW,
-                                          float[] elevNativeFlat, float[] climateNativeFlat) {
-        return prepareUpsampled(i1, j1, i2, j2, scale, i1n, j1n, nH, nW, 2, 0, elevNativeFlat, climateNativeFlat);
-    }
-
-    static HeightmapData prepareUpsampled(int i1, int j1, int i2, int j2, int scale,
-                                          int i1n, int j1n, int nH, int nW,
-                                          int nativePad, int blockBiomePad,
-                                          float[] elevNativeFlat, float[] climateNativeFlat) {
-        return TerrainTilePreparer.prepareUpsampled(
-                i1, j1, i2, j2, scale, i1n, j1n, nH, nW,
-                nativePad, blockBiomePad, elevNativeFlat, climateNativeFlat, false, null);
     }
 }
