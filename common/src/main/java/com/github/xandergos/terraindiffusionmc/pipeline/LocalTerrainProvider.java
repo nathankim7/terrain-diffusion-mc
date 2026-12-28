@@ -70,7 +70,8 @@ public final class LocalTerrainProvider {
      * Tile heightmap and biome data produced for worldgen or synthetic test
      * suppliers.
      *
-     * <p>The {@code nearOcean} and {@code riverEnclosed} arrays are precomputed
+     * <p>
+     * The {@code nearOcean} and {@code riverEnclosed} arrays are precomputed
      * once when the tile is prepared and then reused across vertical biome queries.
      */
     public static final class HeightmapData implements BiomeNeighborhood.ElevationGrid {
@@ -120,8 +121,7 @@ public final class LocalTerrainProvider {
             this.elevPadded = elevPadded;
             this.elevPad = elevPad;
             this.macroOceanIsolated = macroOceanIsolated;
-            BiomeNeighborhood.NeighborhoodMasks masks =
-                    BiomeNeighborhood.computeNeighborhoodMasks(this, width, height);
+            BiomeNeighborhood.NeighborhoodMasks masks = BiomeNeighborhood.computeNeighborhoodMasks(this, width, height);
             this.nearOcean = masks.nearOcean();
             this.riverEnclosed = masks.riverEnclosed();
             this.dryBiomeCells = masks.dryBiomeCells();
@@ -168,8 +168,7 @@ public final class LocalTerrainProvider {
         public boolean isNearOcean(int localX, int localZ) {
             int x = TerrainTilePreparer.clamp(localX, 0, width - 1);
             int z = TerrainTilePreparer.clamp(localZ, 0, height - 1);
-            int idx = z * width + x;
-            return nearOcean[idx];
+            return nearOcean[z * width + x];
         }
 
         /**
@@ -179,11 +178,13 @@ public final class LocalTerrainProvider {
         public boolean isRiverEnclosed(int localX, int localZ) {
             int x = TerrainTilePreparer.clamp(localX, 0, width - 1);
             int z = TerrainTilePreparer.clamp(localZ, 0, height - 1);
-            int idx = z * width + x;
-            return riverEnclosed[idx];
+            return riverEnclosed[z * width + x];
         }
 
-        /** Returns whether the 4x4 block biome cell starting at this column is fully dry. */
+        /**
+         * Returns whether the 4x4 block biome cell starting at this column is fully
+         * dry.
+         */
         public boolean isBiomeCellDry(int localX, int localZ) {
             int x = TerrainTilePreparer.clamp(localX, 0, width - 1);
             int z = TerrainTilePreparer.clamp(localZ, 0, height - 1);
@@ -191,28 +192,7 @@ public final class LocalTerrainProvider {
         }
     }
 
-    public static final class CoarseSample {
-        public final short elevMeters;
-        public final float tempC;
-        public final float precip;
-
-        public CoarseSample(short elevMeters, float tempC, float precip) {
-            this.elevMeters = elevMeters;
-            this.tempC = tempC;
-            this.precip = precip;
-        }
-
-        public short elevMeters() {
-            return elevMeters;
-        }
-
-        public float tempC() {
-            return tempC;
-        }
-
-        public float precip() {
-            return precip;
-        }
+    public record CoarseSample(short elevMeters, float tempC, float precip) {
     }
 
     /**
