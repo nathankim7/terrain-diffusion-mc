@@ -191,7 +191,28 @@ public final class LocalTerrainProvider {
         }
     }
 
-    public record CoarseSample(short elevMeters, float tempC, float precip) {
+    public static final class CoarseSample {
+        public final short elevMeters;
+        public final float tempC;
+        public final float precip;
+
+        public CoarseSample(short elevMeters, float tempC, float precip) {
+            this.elevMeters = elevMeters;
+            this.tempC = tempC;
+            this.precip = precip;
+        }
+
+        public short elevMeters() {
+            return elevMeters;
+        }
+
+        public float tempC() {
+            return tempC;
+        }
+
+        public float precip() {
+            return precip;
+        }
     }
 
     /**

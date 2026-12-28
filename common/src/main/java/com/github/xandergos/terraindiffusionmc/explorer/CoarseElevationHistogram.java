@@ -216,8 +216,8 @@ public final class CoarseElevationHistogram {
                 roundTo(stats.min(), ROUND_3_FACTOR), roundTo(stats.max(), ROUND_3_FACTOR),
                 roundTo(stats.mean(), ROUND_3_FACTOR), roundTo(stats.std(), ROUND_3_FACTOR),
                 roundTo(stats.median(), ROUND_3_FACTOR), stats.percentiles(),
-                roundTo(grid.min(), ROUND_3_FACTOR), roundTo(grid.max(), ROUND_3_FACTOR),
-                roundTo(grid.width(), ROUND_3_FACTOR), bins);
+                grid.min(), grid.max(),
+                grid.width(), bins);
     }
 
     private static ExtractedSamples extractSamples(FloatTensor coarseSlice, int plane, Options opts) {
