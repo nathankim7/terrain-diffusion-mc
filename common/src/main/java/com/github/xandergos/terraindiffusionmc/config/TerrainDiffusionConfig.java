@@ -35,9 +35,10 @@ public final class TerrainDiffusionConfig {
      * default TOML file otherwise.
      */
     public static synchronized void reload() {
+        ConfigValues previous = currentValues;
         Path configDir = resolveConfigDir();
         if (configDir == null) {
-            currentValues = ConfigValues.defaults();
+            updateCurrentValues(previous, ConfigValues.defaults(), "reload");
             return;
         }
         Path tomlPath = configDir.resolve(TomlConfigIO.FILE_NAME);
@@ -45,16 +46,16 @@ public final class TerrainDiffusionConfig {
         try {
             Files.createDirectories(configDir);
             if (Files.exists(tomlPath)) {
-                currentValues = TomlConfigIO.read(tomlPath);
+                updateCurrentValues(previous, TomlConfigIO.read(tomlPath), "reload");
             } else if (Files.exists(legacyPath)) {
-                currentValues = TomlConfigIO.migrateFromProperties(legacyPath, tomlPath);
+                updateCurrentValues(previous, TomlConfigIO.migrateFromProperties(legacyPath, tomlPath), "migrate");
             } else {
                 TomlConfigIO.copyDefaultResource(tomlPath);
-                currentValues = ConfigValues.defaults();
+                updateCurrentValues(previous, ConfigValues.defaults(), "defaults");
             }
         } catch (IOException e) {
             LOG.warn("Failed to load config file '{}': {}. Using defaults.", tomlPath, e.getMessage());
-            currentValues = ConfigValues.defaults();
+            updateCurrentValues(previous, ConfigValues.defaults(), "fallback");
         }
     }
 
@@ -64,7 +65,7 @@ public final class TerrainDiffusionConfig {
      */
     public static synchronized void save(ConfigValues values) {
         Objects.requireNonNull(values, "values");
-        currentValues = values;
+        updateCurrentValues(currentValues, values, "save");
         Path configDir = resolveConfigDir();
         if (configDir == null) {
             return;
@@ -81,8 +82,17 @@ public final class TerrainDiffusionConfig {
      * Replaces the in-memory snapshot without writing to disk. Used by NeoForge to
      * sync loaded/reloaded {@code ModConfigSpec} values into {@code common}.
      */
-    public static void applySnapshot(ConfigValues values) {
-        currentValues = Objects.requireNonNull(values, "values");
+    public static synchronized void applySnapshot(ConfigValues values) {
+        Objects.requireNonNull(values, "values");
+        updateCurrentValues(currentValues, values, "applySnapshot");
+    }
+
+    private static void updateCurrentValues(ConfigValues previous, ConfigValues updated, String source) {
+        currentValues = updated;
+        if (previous != null && Double.compare(previous.baseElevationScale(), updated.baseElevationScale()) != 0) {
+            LOG.info("Global terrain.base_elevation_scale changed ({}): {} -> {}",
+                    source, previous.baseElevationScale(), updated.baseElevationScale());
+        }
     }
 
     /** Inference device: "cpu", "gpu", or "auto" (try GPU then fall back to CPU). */
@@ -123,6 +133,11 @@ public final class TerrainDiffusionConfig {
     /** Region side length in blocks. Must be a positive power of 2 (128, 256, 512, ...). */
     public static int tileSize() {
         return currentValues.tileSize();
+    }
+
+    /** Regional base elevation scale factor in [0.1, 1.0] (1.0 = unmodified; copied into new worlds). */
+    public static double baseElevationScale() {
+        return currentValues.baseElevationScale();
     }
 
     private static Path resolveConfigDir() {

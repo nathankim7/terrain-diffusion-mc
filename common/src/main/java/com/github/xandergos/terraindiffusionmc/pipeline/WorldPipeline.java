@@ -484,15 +484,25 @@ public final class WorldPipeline implements AutoCloseable {
     }
 
     /**
-     * Get elevation and climate for a bounding box.
+     * Get elevation and climate for a bounding box using unmodified (identity) elevation.
      *
      * @return float[2]: [0] = elev (H*W flat), [1] = climate (5*H*W flat, or null)
      */
     public float[][] get(int i1, int j1, int i2, int j2, boolean withClimate) {
+        return get(i1, j1, i2, j2, withClimate, ElevationProminenceTransform.IDENTITY_SCALE);
+    }
+
+    /**
+     * Get elevation and climate for a bounding box with optional regional baseline damping.
+     *
+     * @param baseElevationScale regional baseline scale factor in {@code [0.1, 1.0]} ({@code 1.0} = identity)
+     * @return float[2]: [0] = elev (H*W flat), [1] = climate (5*H*W flat, or null)
+     */
+    public float[][] get(int i1, int j1, int i2, int j2, boolean withClimate, float baseElevationScale) {
         if (coarseOnly) {
             throw new IllegalStateException("Detail generation is unavailable in --coarse-only mode");
         }
-        float[] elevFlat = computeElev(i1, j1, i2, j2);
+        float[] elevFlat = computeElev(i1, j1, i2, j2, baseElevationScale);
         int H = i2 - i1, W = j2 - j1;
         float[] climate = withClimate ? computeClimate(i1, j1, i2, j2, elevFlat, H, W) : null;
         return new float[][]{elevFlat, climate};
@@ -502,7 +512,7 @@ public final class WorldPipeline implements AutoCloseable {
     // Elevation
     // =========================================================================
 
-    private float[] computeElev(int i1, int j1, int i2, int j2) {
+    private float[] computeElev(int i1, int j1, int i2, int j2, float baseElevationScale) {
         int lc = LATENT_COMPRESSION;
         float sigma = 5.0f;
         int ks = ((int) (sigma * 2) / 2) * 2 + 1;
@@ -548,7 +558,74 @@ public final class WorldPipeline implements AutoCloseable {
                 float es = elevP[oi + r][oj + c];
                 flat[r * W + c] = (float) (Math.signum(es) * es * es);
             }
+
+        float sanitizedScale = ElevationProminenceTransform.sanitizeScale(baseElevationScale);
+        if (ElevationProminenceTransform.isIdentity(sanitizedScale)) {
+            return flat;
+        }
+
+        int S = 32 * lc;
+        int ci1 = Math.floorDiv(i1, S);
+        int cj1 = Math.floorDiv(j1, S);
+        int ci2 = -Math.floorDiv(-i2, S);
+        int cj2 = -Math.floorDiv(-j2, S);
+        int cH = (ci2 - ci1) + 2;
+        int cW = (cj2 - cj1) + 2;
+
+        FloatTensor coarseSlice = getCoarseSlice(ci1 - 1, cj1 - 1, ci2 + 1, cj2 + 1);
+        float[][] coarsePosElev = extractPositiveCoarseElev(coarseSlice, cH, cW);
+
+        boolean debugLog = LOG.isDebugEnabled();
+        int landCount = 0;
+        float rawMin = Float.POSITIVE_INFINITY, rawMax = Float.NEGATIVE_INFINITY;
+        float outMin = Float.POSITIVE_INFINITY, outMax = Float.NEGATIVE_INFINITY;
+
+        for (int r = 0; r < H; r++) {
+            float gridY = (i1 + r + 0.5f) / S - ci1 + 0.5f;
+            for (int c = 0; c < W; c++) {
+                int idx = r * W + c;
+                float rawMeters = flat[idx];
+                if (rawMeters <= 0f) {
+                    continue;
+                }
+                float gridX = (j1 + c + 0.5f) / S - cj1 + 0.5f;
+                float mCoarse = bilinearSample2D(coarsePosElev, cH, cW, gridY, gridX);
+                float transformed = ElevationProminenceTransform.apply(rawMeters, mCoarse, sanitizedScale);
+                flat[idx] = transformed;
+                if (debugLog) {
+                    landCount++;
+                    if (rawMeters < rawMin) rawMin = rawMeters;
+                    if (rawMeters > rawMax) rawMax = rawMeters;
+                    if (transformed < outMin) outMin = transformed;
+                    if (transformed > outMax) outMax = transformed;
+                }
+            }
+        }
+        if (debugLog && landCount > 0) {
+            LOG.debug("Elevation prominence transform (scale={}): land pixels={}, raw=[{}, {}] m -> transformed=[{}, {}] m",
+                    sanitizedScale, landCount, Math.round(rawMin), Math.round(rawMax),
+                    Math.round(outMin), Math.round(outMax));
+        }
         return flat;
+    }
+
+    /**
+     * Extracts nonnegative coarse elevation in meters ({@code max(0, ch0 / weight)^2})
+     * from a 7-channel coarse slice, guarding zero-weight cells to {@code 0}.
+     */
+    static float[][] extractPositiveCoarseElev(FloatTensor coarseSlice, int cH, int cW) {
+        int plane = cH * cW;
+        float[][] coarsePosElev = new float[cH][cW];
+        for (int r = 0; r < cH; r++) {
+            for (int c = 0; c < cW; c++) {
+                int px = r * cW + c;
+                float w = coarseSlice.data[6 * plane + px];
+                float elevSqrt = (w > 1e-6f) ? coarseSlice.data[px] / w : 0f;
+                float v = Math.max(0f, elevSqrt);
+                coarsePosElev[r][c] = v * v;
+            }
+        }
+        return coarsePosElev;
     }
 
     // =========================================================================
@@ -567,8 +644,7 @@ public final class WorldPipeline implements AutoCloseable {
 
         int win = 15, pad = (win - 1) / 2 + 1;
 
-        FloatTensor coarseSlice = coarse.getSlice(
-                new int[]{0, ci1 - pad, cj1 - pad}, new int[]{7, ci2 + pad, cj2 + pad});
+        FloatTensor coarseSlice = getCoarseSlice(ci1 - pad, cj1 - pad, ci2 + pad, cj2 + pad);
         int cH = ci2 + pad - (ci1 - pad);
         int cW = cj2 + pad - (cj1 - pad);
 
@@ -581,15 +657,11 @@ public final class WorldPipeline implements AutoCloseable {
             }
 
         // Coarse elevation (undo sqrt): max(0, v)^2  — ocean pixels clamp to 0, matching Python
-        float[] coarseElev = new float[cH * cW];
-        for (int px = 0; px < cH * cW; px++) {
-            float v = Math.max(0f, coarseMap[0][px]);
-            coarseElev[px] = v * v;
-        }
+        float[][] coarseElev = extractPositiveCoarseElev(coarseSlice, cH, cW);
 
         // Windowed lapse-rate regression
         float[][][] lbt = LaplacianUtils.localBaselineTemperature(
-                to2D(coarseMap[2], cH, cW), to2D(coarseElev, cH, cW), win, 0.02f);
+                to2D(coarseMap[2], cH, cW), coarseElev, win, 0.02f);
         int lH = lbt[0].length, lW = lbt[0][0].length;
 
         // Central coarse (crop pad pixels from each side)
