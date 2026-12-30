@@ -9,32 +9,10 @@ import static org.junit.jupiter.api.Assertions.*;
 class ElevationProminenceTransformTest {
 
     @Test
-    void sanitizeScaleClampsAndGuardsNonFiniteInputs() {
-        assertEquals(1.0f, ElevationProminenceTransform.sanitizeScale(Double.NaN));
-        assertEquals(1.0f, ElevationProminenceTransform.sanitizeScale(Double.POSITIVE_INFINITY));
-        assertEquals(1.0f, ElevationProminenceTransform.sanitizeScale(Double.NEGATIVE_INFINITY));
-        assertEquals(1.0f, ElevationProminenceTransform.sanitizeScale(Float.NaN));
-        assertEquals(1.0f, ElevationProminenceTransform.sanitizeScale(Float.POSITIVE_INFINITY));
-        assertEquals(1.0f, ElevationProminenceTransform.sanitizeScale(Float.NEGATIVE_INFINITY));
-
-        assertEquals(0.1f, ElevationProminenceTransform.sanitizeScale(0.05));
-        assertEquals(0.1f, ElevationProminenceTransform.sanitizeScale(-1e100));
-        assertEquals(1.0f, ElevationProminenceTransform.sanitizeScale(2.5));
-        assertEquals(0.5f, ElevationProminenceTransform.sanitizeScale(0.5));
-        assertEquals(0.1f, ElevationProminenceTransform.sanitizeScale(-5.0f));
-        assertEquals(1.0f, ElevationProminenceTransform.sanitizeScale(1.5f));
-
-        assertTrue(ElevationProminenceTransform.isIdentity(1.0f));
-        assertTrue(ElevationProminenceTransform.isIdentity(Float.NaN));
-        assertFalse(ElevationProminenceTransform.isIdentity(0.99f));
-        assertEquals(
-                ElevationProminenceTransform.scaleBits(0.1f),
-                ElevationProminenceTransform.scaleBits(0.01f)
-        );
-    }
-
-    @Test
     void identityAndOceanPixelsAreUnchanged() {
+        assertTrue(ElevationProminenceTransform.isIdentity(1.0f));
+        assertFalse(ElevationProminenceTransform.isIdentity(0.99f));
+
         float[] alphas = { 0.1f, 0.5f, 1.0f };
         float[] oceanVals = { -4000f, -100f, -0.5f, 0f };
         for (float alpha : alphas) {

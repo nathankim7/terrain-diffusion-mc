@@ -1,5 +1,7 @@
 package com.github.xandergos.terraindiffusionmc.pipeline;
 
+import com.github.xandergos.terraindiffusionmc.config.ConfigValues;
+
 /**
  * Stateless meter-space elevation transform that lowers broad regional foothill aprons
  * while preserving local positive peak relief above the regional coarse baseline.
@@ -13,49 +15,16 @@ package com.github.xandergos.terraindiffusionmc.pipeline;
  */
 public final class ElevationProminenceTransform {
 
-    public static final float MIN_BASE_ELEVATION_SCALE = 0.1f;
-    public static final float MAX_BASE_ELEVATION_SCALE = 1.0f;
-    public static final float IDENTITY_SCALE = 1.0f;
     public static final float SMOOTH_KNEE_METERS = 50.0f;
 
     private ElevationProminenceTransform() {
     }
 
     /**
-     * Sanitizes a double scale parameter into {@code [0.1f, 1.0f]}, mapping non-finite
-     * values to {@link #IDENTITY_SCALE} and clamping in double precision before narrowing.
-     */
-    public static float sanitizeScale(double value) {
-        if (!Double.isFinite(value)) {
-            return IDENTITY_SCALE;
-        }
-        double clamped = Math.max(MIN_BASE_ELEVATION_SCALE, Math.min(MAX_BASE_ELEVATION_SCALE, value));
-        return (float) clamped;
-    }
-
-    /**
-     * Sanitizes a float scale parameter into {@code [0.1f, 1.0f]}, mapping non-finite
-     * values to {@link #IDENTITY_SCALE}.
-     */
-    public static float sanitizeScale(float value) {
-        if (!Float.isFinite(value)) {
-            return IDENTITY_SCALE;
-        }
-        return Math.max(MIN_BASE_ELEVATION_SCALE, Math.min(MAX_BASE_ELEVATION_SCALE, value));
-    }
-
-    /**
      * Returns true when {@code baseElevationScale} reduces to the exact identity transform.
      */
     public static boolean isIdentity(float baseElevationScale) {
-        return sanitizeScale(baseElevationScale) >= MAX_BASE_ELEVATION_SCALE;
-    }
-
-    /**
-     * Returns canonical IEEE 754 float bits for cache-key comparison after sanitization.
-     */
-    public static int scaleBits(float baseElevationScale) {
-        return Float.floatToIntBits(sanitizeScale(baseElevationScale));
+        return baseElevationScale >= (float) ConfigValues.MAX_BASE_ELEVATION_SCALE;
     }
 
     /**
@@ -74,12 +43,11 @@ public final class ElevationProminenceTransform {
      * @return transformed elevation in meters
      */
     public static float apply(float rawMeters, float coarseMeters, float baseElevationScale) {
-        float alpha = sanitizeScale(baseElevationScale);
-        if (alpha >= MAX_BASE_ELEVATION_SCALE || rawMeters <= 0f) {
+        if (isIdentity(baseElevationScale) || rawMeters <= 0f) {
             return rawMeters;
         }
         float mCoarsePos = Math.max(0f, coarseMeters);
         float relief = smoothPos(rawMeters - mCoarsePos);
-        return alpha * rawMeters + (1.0f - alpha) * relief;
+        return baseElevationScale * rawMeters + (1.0f - baseElevationScale) * relief;
     }
 }

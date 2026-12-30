@@ -2,7 +2,6 @@ package com.github.xandergos.terraindiffusionmc.world;
 
 import com.github.xandergos.terraindiffusionmc.config.ConfigValues;
 import com.github.xandergos.terraindiffusionmc.config.TerrainDiffusionConfig;
-import com.github.xandergos.terraindiffusionmc.pipeline.ElevationProminenceTransform;
 import net.minecraft.server.level.ServerLevel;
 
 /**
@@ -48,8 +47,7 @@ public final class WorldScaleManager {
         }
 
         currentScale = clampScale(worldScaleSettingsState.getScale());
-        activeWorldBaseElevationScale = ElevationProminenceTransform.sanitizeScale(
-                worldScaleSettingsState.getBaseElevationScale());
+        activeWorldBaseElevationScale = (float) worldScaleSettingsState.getBaseElevationScale();
     }
 
     /**
@@ -68,7 +66,7 @@ public final class WorldScaleManager {
         if (worldValue != null) {
             return worldValue;
         }
-        return ElevationProminenceTransform.sanitizeScale(TerrainDiffusionConfig.baseElevationScale());
+        return (float) TerrainDiffusionConfig.baseElevationScale();
     }
 
     /**
@@ -97,7 +95,7 @@ public final class WorldScaleManager {
      */
     public static void setBaseElevationScaleForTesting(Float configuredScale) {
         activeWorldBaseElevationScale = configuredScale != null
-                ? ElevationProminenceTransform.sanitizeScale(configuredScale)
+                ? (float) ConfigValues.clampBaseElevationScale(configuredScale)
                 : null;
     }
 

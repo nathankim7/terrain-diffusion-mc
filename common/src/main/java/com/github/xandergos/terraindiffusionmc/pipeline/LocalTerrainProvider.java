@@ -191,7 +191,7 @@ public final class LocalTerrainProvider {
     // Singleton state, caches & executor
     // =========================================================================
 
-    private record CacheKey(int i1, int j1, int i2, int j2, int baseElevationScaleBits) {
+    private record CacheKey(int i1, int j1, int i2, int j2, float baseElevationScale) {
     }
 
     private static float activeBaseElevationScale() {
@@ -428,7 +428,6 @@ public final class LocalTerrainProvider {
             int nativeI0, int nativeJ0, int nativeH, int nativeW, boolean withClimate, int scale,
             float baseElevationScale) throws Exception {
         int clampedScale = Math.max(1, scale);
-        float sanitizedElevScale = ElevationProminenceTransform.sanitizeScale(baseElevationScale);
         int pad = withClimate
                 ? (clampedScale <= 1
                         ? BIOME_ELEV_PAD
@@ -439,7 +438,7 @@ public final class LocalTerrainProvider {
             float[][] out = provider.pipeline.get(
                     nativeI0 - pad, nativeJ0 - pad,
                     nativeI0 + nativeH + pad, nativeJ0 + nativeW + pad,
-                    withClimate, sanitizedElevScale);
+                    withClimate, baseElevationScale);
             return TerrainTilePreparer.prepareDetailDataFromNative(
                     nativeI0, nativeJ0, nativeH, nativeW, clampedScale, pad,
                     out[0], out[1], withClimate);
@@ -680,8 +679,7 @@ public final class LocalTerrainProvider {
      * diffusion inference or model loading.
      */
     public static HeightmapData getCachedHeightmap(int i1, int j1, int i2, int j2) {
-        int scaleBits = ElevationProminenceTransform.scaleBits(activeBaseElevationScale());
-        CacheEntry cached = CACHE.get(new CacheKey(i1, j1, i2, j2, scaleBits));
+        CacheEntry cached = CACHE.get(new CacheKey(i1, j1, i2, j2, activeBaseElevationScale()));
         if (cached != null) {
             cached.lastAccessed.set(CACHE_CLOCK.incrementAndGet());
             return cached.data;
@@ -698,9 +696,8 @@ public final class LocalTerrainProvider {
         int tileShift = Integer.numberOfTrailingZeros(tileSize);
         int blockStartX = (blockX >> tileShift) << tileShift;
         int blockStartZ = (blockZ >> tileShift) << tileShift;
-        int scaleBits = ElevationProminenceTransform.scaleBits(activeBaseElevationScale());
         return CACHE.containsKey(new CacheKey(
-                blockStartZ, blockStartX, blockStartZ + tileSize, blockStartX + tileSize, scaleBits));
+                blockStartZ, blockStartX, blockStartZ + tileSize, blockStartX + tileSize, activeBaseElevationScale()));
     }
 
     /**
@@ -725,7 +722,7 @@ public final class LocalTerrainProvider {
      */
     public HeightmapData fetchHeightmap(int i1, int j1, int i2, int j2) {
         float baseElevationScale = activeBaseElevationScale();
-        CacheKey key = new CacheKey(i1, j1, i2, j2, ElevationProminenceTransform.scaleBits(baseElevationScale));
+        CacheKey key = new CacheKey(i1, j1, i2, j2, baseElevationScale);
         CacheEntry cached = CACHE.get(key);
         if (cached != null) {
             cached.lastAccessed.set(CACHE_CLOCK.incrementAndGet());
