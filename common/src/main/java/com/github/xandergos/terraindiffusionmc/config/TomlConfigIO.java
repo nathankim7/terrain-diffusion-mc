@@ -315,12 +315,7 @@ public final class TomlConfigIO {
             return defaultValue;
         }
         if (raw instanceof Number number) {
-            double value = number.doubleValue();
-            if (!Double.isFinite(value)) {
-                LOG.warn("Non-finite double for {}: {}, using default {}", key, value, defaultValue);
-                return defaultValue;
-            }
-            return value;
+            return number.doubleValue();
         }
         return parseDouble(key, raw.toString(), defaultValue);
     }
@@ -330,12 +325,7 @@ public final class TomlConfigIO {
             return defaultValue;
         }
         try {
-            double value = Double.parseDouble(raw.trim());
-            if (!Double.isFinite(value)) {
-                LOG.warn("Non-finite double for {}: '{}', using default {}", key, raw, defaultValue);
-                return defaultValue;
-            }
-            return value;
+            return Double.parseDouble(raw.trim());
         } catch (NumberFormatException e) {
             LOG.warn("Invalid double for {}: '{}', using default {}", key, raw, defaultValue);
             return defaultValue;
